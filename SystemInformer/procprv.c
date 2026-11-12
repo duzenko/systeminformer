@@ -210,7 +210,7 @@ ULONG PhTotalProcesses = 0;
 ULONG PhTotalThreads = 0;
 ULONG PhTotalHandles = 0;
 ULONG PhTotalCpuQueueLength = 0;
-ULONG PhTotalRunnableThreads = 0; // running or waiting for a CPU
+ULONG PhTotalRunningThreads = 0;
 
 UCHAR PhDpcsProcessInformationBuffer[sizeof(SYSTEM_PROCESS_INFORMATION) + sizeof(SYSTEM_PROCESS_INFORMATION_EXTENSION)] = { 0 }; // HACK (dmex)
 UCHAR PhInterruptsProcessInformationBuffer[sizeof(SYSTEM_PROCESS_INFORMATION) + sizeof(SYSTEM_PROCESS_INFORMATION_EXTENSION)] = { 0 };
@@ -2294,7 +2294,8 @@ VOID PhpGetProcessThreadInformation(
     _Out_opt_ PBOOLEAN IsSuspended,
     _Out_opt_ PBOOLEAN IsPartiallySuspended,
     _Out_opt_ PULONG64 ContextSwitches,
-    _Out_opt_ PULONG ProcessorQueueLength
+    _Out_opt_ PULONG ProcessorQueueLength,
+    _Out_opt_ PULONG RunningThreads
     )
 {
     ULONG i;
@@ -2302,6 +2303,7 @@ VOID PhpGetProcessThreadInformation(
     BOOLEAN isPartiallySuspended;
     ULONG64 contextSwitches;
     ULONG processorQueueLength;
+    ULONG runningThreads;
     ULONG suspendedCount;
     ULONG workqueueCount;
 
@@ -2309,6 +2311,7 @@ VOID PhpGetProcessThreadInformation(
     isPartiallySuspended = FALSE;
     contextSwitches = 0;
     processorQueueLength = 0;
+    runningThreads = 0;
     suspendedCount = 0;
     workqueueCount = 0;
 
@@ -2320,6 +2323,12 @@ VOID PhpGetProcessThreadInformation(
         {
         case Ready:
             processorQueueLength++;
+            break;
+        case Running:
+            // Skip the idle process (its threads run on every idle processor) and the
+            // provider thread that took this snapshot.
+            if (Process->UniqueProcessId != SYSTEM_IDLE_PROCESS_ID && thread->ClientId.UniqueThread != NtCurrentThreadId())
+                runningThreads++;
             break;
         case Waiting:
             {
@@ -2365,6 +2374,8 @@ VOID PhpGetProcessThreadInformation(
         *ContextSwitches = contextSwitches;
     if (ProcessorQueueLength)
         *ProcessorQueueLength = processorQueueLength;
+    if (RunningThreads)
+        *RunningThreads = runningThreads;
 }
 
 /**
@@ -2632,7 +2643,7 @@ VOID PhProcessProviderUpdate(
     PhTotalThreads = 0;
     PhTotalHandles = 0;
     PhTotalCpuQueueLength = 0;
-    PhTotalRunnableThreads = 0;
+    PhTotalRunningThreads = 0;
 
     if (!NT_SUCCESS(status = PhEnumProcesses(&processes)))
     {
@@ -2674,30 +2685,6 @@ VOID PhProcessProviderUpdate(
         PhTotalProcesses++;
         PhTotalThreads += process->NumberOfThreads;
         PhTotalHandles += process->HandleCount;
-
-        // The idle process's threads show as running on every idle processor.
-        if (process->UniqueProcessId != SYSTEM_IDLE_PROCESS_ID)
-        {
-            for (ULONG i = 0; i < process->NumberOfThreads; i++)
-            {
-                PSYSTEM_THREAD_INFORMATION thread = &process->Threads[i];
-
-                switch (thread->ThreadState)
-                {
-                case Running:
-                    // This thread took the snapshot, so it is always running in it.
-                    if (thread->ClientId.UniqueThread == NtCurrentThreadId())
-                        break;
-                    __fallthrough;
-                case Ready:
-                case Standby:
-                case Transition:
-                case DeferredReady:
-                    PhTotalRunnableThreads++;
-                    break;
-                }
-            }
-        }
 
         if (process->UniqueProcessId == SYSTEM_IDLE_PROCESS_ID)
         {
@@ -2895,6 +2882,7 @@ VOID PhProcessProviderUpdate(
             BOOLEAN isPartiallySuspended;
             ULONG64 contextSwitches;
             ULONG processorQueueLength;
+            ULONG runningThreads;
 
             // Create the process item and fill in basic information.
             processItem = PhCreateProcessItem(process->UniqueProcessId);
@@ -2907,8 +2895,9 @@ VOID PhProcessProviderUpdate(
             processItem->Record = processRecord;
 
             PhpUpdateDynamicInfoProcessItem(processItem, process);
-            PhpGetProcessThreadInformation(processItem, process, &isSuspended, &isPartiallySuspended, &contextSwitches, &processorQueueLength);
+            PhpGetProcessThreadInformation(processItem, process, &isSuspended, &isPartiallySuspended, &contextSwitches, &processorQueueLength, &runningThreads);
             PhTotalCpuQueueLength += processorQueueLength;
+            PhTotalRunningThreads += runningThreads;
 
             // Initialize the deltas.
             PhUpdateDelta(&processItem->CpuKernelDelta, process->KernelTime.QuadPart);
@@ -2969,14 +2958,16 @@ VOID PhProcessProviderUpdate(
             BOOLEAN isPartiallySuspended;
             ULONG64 contextSwitches;
             ULONG processorQueueLength;
+            ULONG runningThreads;
             FLOAT newCpuUsage;
             FLOAT kernelCpuUsage;
             FLOAT userCpuUsage;
 
             PhpUpdateDynamicInfoProcessItem(processItem, process);
-            PhpGetProcessThreadInformation(processItem, process, &isSuspended, &isPartiallySuspended, &contextSwitches, &processorQueueLength);
+            PhpGetProcessThreadInformation(processItem, process, &isSuspended, &isPartiallySuspended, &contextSwitches, &processorQueueLength, &runningThreads);
             PhpFillProcessItemExtension(processItem, process);
             PhTotalCpuQueueLength += processorQueueLength;
+            PhTotalRunningThreads += runningThreads;
 
             // Update the deltas.
             PhUpdateDelta(&processItem->CpuKernelDelta, process->KernelTime.QuadPart);

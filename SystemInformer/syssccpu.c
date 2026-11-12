@@ -1198,7 +1198,7 @@ VOID PhSipUpdateCpuPanel(
         PhSetWindowText(CpuPanelProcessesLabel, PhaFormatUInt64(PhTotalProcesses, TRUE)->Buffer);
 
     // Threads running or waiting for a CPU, then all threads.
-    PhInitFormatU(&format[0], PhTotalRunnableThreads);
+    PhInitFormatU(&format[0], PhTotalRunningThreads + PhTotalCpuQueueLength);
     PhInitFormatS(&format[1], L" / ");
     PhInitFormatI64UGroupDigits(&format[2], PhTotalThreads);
 
