@@ -20,6 +20,11 @@
 #include <phintrin.h>
 #include <devguid.h>
 #include <cpufreqmsr.h>
+#include <cpucurrent.h>
+
+static VOID PhSipSetCpusGraphTextMode(
+    _In_ ULONG Mode
+    );
 
 static PPH_SYSINFO_SECTION CpuSection;
 static HWND CpuDialog;
@@ -31,6 +36,8 @@ static PH_GRAPH_STATE CpuGraphState;
 static HWND *CpusGraphHandle;
 static PPH_GRAPH_STATE CpusGraphState;
 static BOOLEAN OneGraphPerCpu;
+static ULONG CpusGraphTextMode; // per-core graph text: 0 = original, 1 = colored kernel/user values
+static PPH_STRING* CpusCurrentProcessName; // per processor, while mode 1 traces context switches
 static HWND CpuPanel;
 static ULONG CpuTicked;
 static ULONG CpuMaxMhz;
@@ -309,6 +316,8 @@ VOID PhSipUninitializeCpuDialog(
         CpuMsrFrequencyEnabled = FALSE;
     }
 
+    PhSipSetCpusGraphTextMode(0);
+
     PhDeleteGraphState(&CpuGraphState);
 
     for (i = 0; i < NumberOfProcessors; i++)
@@ -370,6 +379,93 @@ VOID PhSipUninitializeCpuDialog(
     PhSetIntegerSetting(SETTING_SYSINFO_WINDOW_ONE_GRAPH_PER_CPU, OneGraphPerCpu);
 }
 
+static PPH_STRING PhSipGetThreadProcessName(
+    _In_ ULONG ThreadId
+    )
+{
+    PPH_STRING name = NULL;
+    HANDLE threadHandle;
+    THREAD_BASIC_INFORMATION basicInfo;
+    PPH_PROCESS_ITEM processItem;
+
+    if (NT_SUCCESS(PhOpenThread(&threadHandle, THREAD_QUERY_LIMITED_INFORMATION, UlongToHandle(ThreadId))))
+    {
+        if (NT_SUCCESS(PhGetThreadBasicInformation(threadHandle, &basicInfo)) &&
+            (processItem = PhReferenceProcessItem(basicInfo.ClientId.UniqueProcess)))
+        {
+            name = PhReferenceObject(processItem->ProcessName);
+            PhDereferenceObject(processItem);
+        }
+
+        NtClose(threadHandle);
+    }
+
+    return name;
+}
+
+// Names the process each processor is running, as of the latest context switch the trace
+// delivered. Only while the colored per-core text, which shows them, is on.
+static VOID PhSipUpdateCpusCurrentProcess(
+    VOID
+    )
+{
+    if (!CpusCurrentProcessName)
+        return;
+
+    for (ULONG i = 0; i < NumberOfProcessors; i++)
+    {
+        ULONG threadId = PhGetCpuCurrentThreadId(i);
+        ULONG recentThreadId = PhGetCpuRecentThreadId(i); // always read: it starts the next second
+        PPH_STRING name = NULL;
+
+        // 0 is the idle thread, ULONG_MAX not known yet.
+        if (threadId != 0 && threadId != ULONG_MAX)
+        {
+            name = PhSipGetThreadProcessName(threadId);
+        }
+        else if (recentThreadId != 0 && recentThreadId != ULONG_MAX)
+        {
+            // Idle now: the program it ran last during the past second, dimmed.
+            PPH_STRING recentName = PhSipGetThreadProcessName(recentThreadId);
+
+            if (recentName)
+            {
+                name = PhFormatString(L"%c%s", PH_GRAPH_TEXT_DIMCOLOR, recentName->Buffer);
+                PhDereferenceObject(recentName);
+            }
+        }
+
+        PhMoveReference(&CpusCurrentProcessName[i], name);
+    }
+}
+
+static VOID PhSipSetCpusGraphTextMode(
+    _In_ ULONG Mode
+    )
+{
+    BOOLEAN trace;
+
+    CpusGraphTextMode = Mode;
+
+    // Trace only while the per-core graphs, whose text shows the result, are visible.
+    trace = Mode == 1 && OneGraphPerCpu;
+
+    if (trace && !CpusCurrentProcessName && PhStartCpuCurrentThreads(NumberOfProcessors))
+    {
+        CpusCurrentProcessName = PhAllocateZero(sizeof(PPH_STRING) * NumberOfProcessors);
+    }
+    else if (!trace && CpusCurrentProcessName)
+    {
+        PhStopCpuCurrentThreads();
+
+        for (ULONG i = 0; i < NumberOfProcessors; i++)
+            PhClearReference(&CpusCurrentProcessName[i]);
+
+        PhFree(CpusCurrentProcessName);
+        CpusCurrentProcessName = NULL;
+    }
+}
+
 VOID PhSipTickCpuDialog(
     VOID
     )
@@ -408,11 +504,72 @@ VOID PhSipTickCpuDialog(
     }
     //PhGetSystemLogicalProcessorRelationInformation(&LogicalProcessorInformation);
 
+    PhSipUpdateCpusCurrentProcess();
+
     if (CpuTicked < 2)
         CpuTicked++;
 
     PhSipUpdateCpuGraphs();
     PhSipUpdateCpuPanel();
+}
+
+// Two significant digits without trailing zeros: 71.88 -> 72, 3.12 -> 3.1, 0.78 -> 0.78, 0 -> 0.
+static VOID PhSipInitFormatTwoDigits(
+    _Out_ PPH_FORMAT Format,
+    _In_ FLOAT Value
+    )
+{
+    USHORT precision = 0;
+    FLOAT limit = 10.0f;
+
+    while (Value > 0 && Value < limit && precision < 4)
+    {
+        precision++;
+        limit /= 10.0f;
+    }
+
+    PhInitFormatF(Format, Value, precision);
+    Format->Type |= FormatCropZeros;
+}
+
+// Whether Point (graph client coordinates) is over a per-core graph's text box.
+static BOOLEAN PhSipIsPointInCpusGraphText(
+    _In_ HWND GraphHandle,
+    _In_ POINT Point
+    )
+{
+    PH_GRAPH_DRAW_INFO drawInfo;
+    RECT rect;
+
+    memset(&drawInfo, 0, sizeof(PH_GRAPH_DRAW_INFO));
+    Graph_GetDrawInfo(GraphHandle, &drawInfo);
+
+    if (drawInfo.Text2.Buffer)
+        rect = drawInfo.TextBoxRect2;
+    else if (drawInfo.Text.Buffer)
+        rect = drawInfo.TextBoxRect;
+    else
+        return FALSE;
+
+    InflateRect(&rect, 3, 0); // smooth graphs draw the box with rounded ends a little wider
+
+    return !!PtInRect(&rect, Point);
+}
+
+static BOOLEAN PhSipIsCpusGraph(
+    _In_ HWND WindowHandle
+    )
+{
+    if (!CpusGraphHandle)
+        return FALSE;
+
+    for (ULONG i = 0; i < NumberOfProcessors; i++)
+    {
+        if (CpusGraphHandle[i] == WindowHandle)
+            return TRUE;
+    }
+
+    return FALSE;
 }
 
 INT_PTR CALLBACK PhSipCpuDialogProc(
@@ -424,6 +581,23 @@ INT_PTR CALLBACK PhSipCpuDialogProc(
 {
     switch (uMsg)
     {
+    case WM_SETCURSOR:
+        {
+            HWND windowHandle = (HWND)wParam;
+            POINT point;
+
+            // Hand cursor over a per-core graph's text box: clicking it switches the text.
+            if (LOWORD(lParam) == HTCLIENT && PhSipIsCpusGraph(windowHandle) && GetCursorPos(&point) && ScreenToClient(windowHandle, &point))
+            {
+                if (PhSipIsPointInCpusGraphText(windowHandle, point))
+                {
+                    PhSetCursor(PhLoadCursor(NULL, IDC_HAND));
+                    SetWindowLongPtr(hwndDlg, DWLP_MSGRESULT, TRUE);
+                    return TRUE;
+                }
+            }
+        }
+        break;
     case WM_INITDIALOG:
         {
             PPH_LAYOUT_ITEM graphItem;
@@ -793,6 +967,9 @@ VOID PhSipSetOneGraphPerCpu(
     {
         ShowWindow(CpusGraphHandle[i], OneGraphPerCpu ? SW_SHOW : SW_HIDE);
     }
+
+    // Starts or stops the per-core process trace to match.
+    PhSipSetCpusGraphTextMode(CpusGraphTextMode);
 }
 
 _Function_class_(PH_GRAPH_MESSAGE_CALLBACK)
@@ -928,28 +1105,75 @@ BOOLEAN NTAPI PhSipCpuGraphCallback(
                     HDC hdc;
                     FLOAT cpuKernel;
                     FLOAT cpuUser;
-                    PH_FORMAT format[11];
+                    PH_FORMAT format[16];
+                    ULONG count = 0;
 
                     cpuKernel = PhGetItemCircularBuffer_FLOAT(&PhCpusKernelHistory[index], 0);
                     cpuUser = PhGetItemCircularBuffer_FLOAT(&PhCpusUserHistory[index], 0);
 
-                    // %.2f%% (K: %.2f%%, U: %.2f%%)
-                    PhInitFormatF(&format[0], (cpuKernel + cpuUser) * 100, PhMaxPrecisionUnit);
-                    PhInitFormatS(&format[1], L"% (K: ");
-                    PhInitFormatF(&format[2], cpuKernel * 100, PhMaxPrecisionUnit);
-                    PhInitFormatS(&format[3], L"%, U: ");
-                    PhInitFormatF(&format[4], cpuUser * 100, PhMaxPrecisionUnit);
+                    if (CpusGraphTextMode == 0)
+                    {
+                        // %.2f%% (K: %.2f%%, U: %.2f%%)
+                        PhInitFormatF(&format[count++], (cpuKernel + cpuUser) * 100, PhMaxPrecisionUnit);
+                        PhInitFormatS(&format[count++], L"% (K: ");
+                        PhInitFormatF(&format[count++], cpuKernel * 100, PhMaxPrecisionUnit);
+                        PhInitFormatS(&format[count++], L"%, U: ");
+                        PhInitFormatF(&format[count++], cpuUser * 100, PhMaxPrecisionUnit);
+
+                        if (CpuFrequencyInformation)
+                        {
+                            PhInitFormatS(&format[count++], L"%)\r\n");
+                            PhInitFormatF(&format[count++], CpuFrequencyInformation[index] / 1000, PhMaxPrecisionUnit);
+                            PhInitFormatS(&format[count++], L" GHz");
+                            PhInitFormatS(&format[count++], L" (");
+                            PhInitFormatFD(&format[count++], 1000 / CpuFrequencyInformation[index], 3); // ns per cycle
+                            PhInitFormatS(&format[count++], L" µs)");
+                        }
+                        else
+                        {
+                            PhInitFormatS(&format[count++], L"%) ");
+                        }
+                    }
+                    else
+                    {
+                        if (PhIsCoreParked(index))
+                        {
+                            PhInitFormatS(&format[count++], L"Parked");
+                        }
+                        else
+                        {
+                            // "72%    5  67": kernel and user as integers in the colors of their graph
+                            // lines, in fixed columns (tabs) so they line up across processors
+                            PhSipInitFormatTwoDigits(&format[count++], (cpuKernel + cpuUser) * 100);
+                            PhInitFormatC(&format[count++], L'%');
+                            PhInitFormatC(&format[count++], L'\t');
+                            PhInitFormatC(&format[count++], PH_GRAPH_TEXT_LINECOLOR1);
+                            PhInitFormatF(&format[count++], cpuKernel * 100, 0);
+                            PhInitFormatC(&format[count++], L'\t');
+                            PhInitFormatC(&format[count++], PH_GRAPH_TEXT_LINECOLOR2);
+                            PhInitFormatF(&format[count++], cpuUser * 100, 0);
+                            PhInitFormatC(&format[count++], PH_GRAPH_TEXT_DEFAULTCOLOR);
+                        }
+
+                        if (CpuFrequencyInformation)
+                        {
+                            PhInitFormatS(&format[count++], L"\r\n");
+                            PhInitFormatF(&format[count++], CpuFrequencyInformation[index] / 1000, 2);
+                            PhInitFormatS(&format[count++], L" GHz");
+                        }
+
+                        // The process this processor was running at the latest context switch.
+                        if (CpusCurrentProcessName && CpusCurrentProcessName[index] && !PhIsCoreParked(index))
+                        {
+                            PhInitFormatS(&format[count++], L"\r\n");
+                            PhInitFormatSR(&format[count++], CpusCurrentProcessName[index]->sr);
+                        }
+                    }
+
+                    PhMoveReference(&CpusGraphState[index].Text, PhFormat(format, count, 0));
 
                     if (CpuFrequencyInformation)
                     {
-                        PhInitFormatS(&format[5], L"%)\r\n");
-                        PhInitFormatF(&format[6], CpuFrequencyInformation[index] / 1000, PhMaxPrecisionUnit);
-                        PhInitFormatS(&format[7], L" GHz");
-                        PhInitFormatS(&format[8], L" (");
-                        PhInitFormatFD(&format[9], 1000 / CpuFrequencyInformation[index], 3); // ns per cycle
-                        PhInitFormatS(&format[10], L" \u00B5s)");
-                        PhMoveReference(&CpusGraphState[index].Text, PhFormat(format, RTL_NUMBER_OF(format), 0));
-
                         hdc = Graph_GetBufferedContext(CpusGraphHandle[index]);
                         PhSetGraphText2(
                             hdc,
@@ -962,9 +1186,6 @@ BOOLEAN NTAPI PhSipCpuGraphCallback(
                     }
                     else
                     {
-                        PhInitFormatS(&format[5], L"%) ");
-                        PhMoveReference(&CpusGraphState[index].Text, PhFormat(format, 6, 0));
-
                         hdc = Graph_GetBufferedContext(CpusGraphHandle[index]);
                         PhSetGraphText(
                             hdc,
@@ -1112,6 +1333,15 @@ BOOLEAN NTAPI PhSipCpuGraphCallback(
             PPH_PROCESS_RECORD record;
 
             record = NULL;
+
+            // A click switches the per-core text between the original and the colored form. A
+            // double-click sends two button-ups, so it leaves the text as it was.
+            if (mouseEvent->Message == WM_LBUTTONUP && GraphHandle != CpuGraphHandle && PhSipIsPointInCpusGraphText(GraphHandle, mouseEvent->Point))
+            {
+                PhSipSetCpusGraphTextMode(!CpusGraphTextMode);
+                PhSipUpdateCpusCurrentProcess();
+                PhSipUpdateCpuGraphs();
+            }
 
             if (mouseEvent->Message == WM_LBUTTONDBLCLK && mouseEvent->Index < mouseEvent->TotalCount)
             {
