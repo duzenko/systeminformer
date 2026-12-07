@@ -19,6 +19,7 @@
 #include <phfirmware.h>
 #include <phintrin.h>
 #include <devguid.h>
+#include <cpucurrent.h>
 
 static PPH_SYSINFO_SECTION CpuSection;
 static HWND CpuDialog;
@@ -290,11 +291,171 @@ VOID PhSipInitializeCpuDialog(
     PhGetSystemLogicalProcessorRelationInformation(&LogicalProcessorInformation);
 }
 
+//
+// Per-processor process history. Windows does not record which process a processor runs, so the
+// per-CPU graphs used to show the system-wide top process. While they are shown (and SI is
+// elevated), a kernel context switch trace tells which thread each processor runs; at every
+// update the process of that thread is recorded per processor.
+//
+
+static BOOLEAN CpusProcessTracing = FALSE;
+static PH_CIRCULAR_BUFFER_ULONG CpusProcessTimeHistory; // update time of each entry (seconds since 1980)
+static PPH_CIRCULAR_BUFFER_ULONG CpusProcessHistory; // per processor: process ID, or ULONG_MAX if unknown
+
+static VOID PhSipStartCpusProcessHistory(
+    VOID
+    )
+{
+    if (CpusProcessTracing || !PhGetOwnTokenAttributes().Elevated)
+        return;
+
+    if (!PhStartCpuCurrentThreads(NumberOfProcessors))
+        return;
+
+    PhInitializeCircularBuffer_ULONG(&CpusProcessTimeHistory, PhStatisticsSampleCount);
+    CpusProcessHistory = PhAllocate(sizeof(PH_CIRCULAR_BUFFER_ULONG) * NumberOfProcessors);
+
+    for (ULONG i = 0; i < NumberOfProcessors; i++)
+        PhInitializeCircularBuffer_ULONG(&CpusProcessHistory[i], PhStatisticsSampleCount);
+
+    CpusProcessTracing = TRUE;
+}
+
+static VOID PhSipStopCpusProcessHistory(
+    VOID
+    )
+{
+    if (!CpusProcessTracing)
+        return;
+
+    PhStopCpuCurrentThreads();
+
+    for (ULONG i = 0; i < NumberOfProcessors; i++)
+        PhDeleteCircularBuffer_ULONG(&CpusProcessHistory[i]);
+
+    PhFree(CpusProcessHistory);
+    CpusProcessHistory = NULL;
+    PhDeleteCircularBuffer_ULONG(&CpusProcessTimeHistory);
+
+    CpusProcessTracing = FALSE;
+}
+
+static ULONG PhSipGetThreadProcessId(
+    _In_ ULONG ThreadId
+    )
+{
+    ULONG processId = ULONG_MAX;
+    HANDLE threadHandle;
+    THREAD_BASIC_INFORMATION basicInfo;
+
+    if (NT_SUCCESS(PhOpenThread(&threadHandle, THREAD_QUERY_LIMITED_INFORMATION, UlongToHandle(ThreadId))))
+    {
+        if (NT_SUCCESS(PhGetThreadBasicInformation(threadHandle, &basicInfo)))
+            processId = HandleToUlong(basicInfo.ClientId.UniqueProcess);
+
+        NtClose(threadHandle);
+    }
+
+    return processId;
+}
+
+static VOID PhSipUpdateCpusProcessHistory(
+    VOID
+    )
+{
+    LARGE_INTEGER time;
+    ULONG secondsSince1980;
+
+    if (!CpusProcessTracing)
+        return;
+
+    PhGetStatisticsTime(NULL, 0, &time);
+    RtlTimeToSecondsSince1980(&time, &secondsSince1980);
+    PhAddItemCircularBuffer_ULONG(&CpusProcessTimeHistory, secondsSince1980);
+
+    for (ULONG i = 0; i < NumberOfProcessors; i++)
+    {
+        ULONG threadId = PhGetCpuCurrentThreadId(i);
+        ULONG recentThreadId = PhGetCpuRecentThreadId(i); // always read: it starts the next interval
+        ULONG processId;
+
+        // A processor that is idle now gets the last process it ran since the previous update.
+        if (threadId == 0 || threadId == ULONG_MAX)
+            threadId = recentThreadId;
+
+        if (threadId == 0 || threadId == ULONG_MAX)
+            processId = 0; // idle the whole interval
+        else
+            processId = PhSipGetThreadProcessId(threadId);
+
+        PhAddItemCircularBuffer_ULONG(&CpusProcessHistory[i], processId);
+    }
+}
+
+// The process Processor ran at the update Index points to, or NULL when it was not traced then.
+static PPH_PROCESS_RECORD PhSipReferenceCpusProcessRecord(
+    _In_ ULONG Processor,
+    _In_ ULONG Index
+    )
+{
+    LARGE_INTEGER time;
+    ULONG secondsSince1980;
+    ULONG processId;
+
+    if (!CpusProcessTracing || Processor >= NumberOfProcessors || Index >= CpusProcessTimeHistory.Count)
+        return NULL;
+
+    // The history starts when tracing starts; use an entry only if it belongs to the same update.
+    PhGetStatisticsTime(NULL, Index, &time);
+    RtlTimeToSecondsSince1980(&time, &secondsSince1980);
+
+    if (PhGetItemCircularBuffer_ULONG(&CpusProcessTimeHistory, Index) != secondsSince1980)
+        return NULL;
+
+    processId = PhGetItemCircularBuffer_ULONG(&CpusProcessHistory[Processor], Index);
+
+    if (processId == ULONG_MAX)
+        return NULL;
+
+    // See PhSipReferenceMaxCpuRecord.
+    time.QuadPart += PH_TICKS_PER_SEC - 1;
+
+    return PhFindProcessRecord(UlongToHandle(processId), &time);
+}
+
+// "\nname (PID)" for the process Processor ran, or the system-wide top process when not traced.
+static PPH_STRING PhSipGetCpusProcessString(
+    _In_ ULONG Processor,
+    _In_ ULONG Index
+    )
+{
+    PPH_PROCESS_RECORD record;
+    PH_FORMAT format[5];
+    PPH_STRING string;
+
+    if (!(record = PhSipReferenceCpusProcessRecord(Processor, Index)))
+        return PhSipGetMaxCpuString(Index);
+
+    // \n%s (%lu)
+    PhInitFormatC(&format[0], L'\n');
+    PhInitFormatSR(&format[1], record->ProcessName->sr);
+    PhInitFormatS(&format[2], L" (");
+    PhInitFormatU(&format[3], HandleToUlong(record->ProcessId));
+    PhInitFormatC(&format[4], L')');
+    string = PhFormat(format, RTL_NUMBER_OF(format), 64);
+
+    PhDereferenceProcessRecord(record);
+
+    return string;
+}
+
 VOID PhSipUninitializeCpuDialog(
     VOID
     )
 {
     ULONG i;
+
+    PhSipStopCpusProcessHistory();
 
     PhDeleteGraphState(&CpuGraphState);
 
@@ -377,6 +538,8 @@ VOID PhSipTickCpuDialog(
     else
         PhSipUpdateProcessorPerformanceDistribution();
     //PhGetSystemLogicalProcessorRelationInformation(&LogicalProcessorInformation);
+
+    PhSipUpdateCpusProcessHistory();
 
     if (CpuTicked < 2)
         CpuTicked++;
@@ -763,6 +926,12 @@ VOID PhSipSetOneGraphPerCpu(
     {
         ShowWindow(CpusGraphHandle[i], OneGraphPerCpu ? SW_SHOW : SW_HIDE);
     }
+
+    // Trace which process each processor runs only while the per-CPU graphs show it.
+    if (OneGraphPerCpu)
+        PhSipStartCpusProcessHistory();
+    else
+        PhSipStopCpusProcessHistory();
 }
 
 _Function_class_(PH_GRAPH_MESSAGE_CALLBACK)
@@ -1007,7 +1176,7 @@ BOOLEAN NTAPI PhSipCpuGraphCallback(
                         PhInitFormatS(&format[count++], L"%, U: ");
                         PhInitFormatF(&format[count++], cpuUser * 100, PhMaxPrecisionUnit);
                         PhInitFormatS(&format[count++], L"%)");
-                        PhInitFormatSR(&format[count++], PH_AUTO_T(PH_STRING, PhSipGetMaxCpuString(getTooltipText->Index))->sr);
+                        PhInitFormatSR(&format[count++], PH_AUTO_T(PH_STRING, PhSipGetCpusProcessString(index, getTooltipText->Index))->sr);
                         PhInitFormatS(&format[count++], L"\nCPU ");
 
                         if (PhSystemProcessorInformation.SingleProcessorGroup)
@@ -1085,7 +1254,11 @@ BOOLEAN NTAPI PhSipCpuGraphCallback(
 
             if (mouseEvent->Message == WM_LBUTTONDBLCLK && mouseEvent->Index < mouseEvent->TotalCount)
             {
-                record = PhSipReferenceMaxCpuRecord(mouseEvent->Index);
+                // A per-CPU graph opens the process that CPU ran, when known.
+                if (GraphHandle != CpuGraphHandle)
+                    record = PhSipReferenceCpusProcessRecord(PtrToUlong(Context), mouseEvent->Index);
+                if (!record)
+                    record = PhSipReferenceMaxCpuRecord(mouseEvent->Index);
             }
 
             if (record)

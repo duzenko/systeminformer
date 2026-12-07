@@ -240,6 +240,7 @@
         <ClCompile Include="chproc.c" />
         <ClCompile Include="colmgr.c" />
         <ClCompile Include="colsetmgr.c" />
+        <ClCompile Include="cpucurrent.c" />
         <ClCompile Include="dbgcon.c" />
         <ClCompile Include="delayhook.c" />
         <ClCompile Include="delayload.c" />
@@ -351,6 +352,7 @@
         <ClInclude Include="include\appsup.h" />
         <ClInclude Include="include\colmgr.h" />
         <ClInclude Include="include\colsetmgr.h" />
+        <ClInclude Include="include\cpucurrent.h" />
         <ClInclude Include="include\devprv.h" />
         <ClInclude Include="include\extmgr.h" />
         <ClInclude Include="include\extmgri.h" />

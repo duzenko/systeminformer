@@ -306,6 +306,9 @@
     <ClCompile Include="colsetmgr.c">
       <Filter>System Informer</Filter>
     </ClCompile>
+    <ClCompile Include="cpucurrent.c">
+      <Filter>System Informer</Filter>
+    </ClCompile>
     <ClCompile Include="kdump.c">
       <Filter>System Informer</Filter>
     </ClCompile>
@@ -519,6 +522,9 @@
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="include\colsetmgr.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="include\cpucurrent.h">
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="include\notiftoast.h">
