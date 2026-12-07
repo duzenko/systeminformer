@@ -12,6 +12,7 @@
 
 #include <phapp.h>
 #include <mainwnd.h>
+#include <sysinfo.h>
 #include <procprv.h>
 
 #include <cpysave.h>
@@ -589,7 +590,7 @@ VOID PhMwpInitializeControls(
     PH_TREENEW_CREATEPARAMS treelistCreateParams = { sizeof(PH_TREENEW_CREATEPARAMS) };
 
     thinRows = PhGetIntegerSetting(SETTING_THIN_ROWS) ? TN_STYLE_THIN_ROWS : 0;
-    treelistBorder = (PhGetIntegerSetting(SETTING_TREE_LIST_BORDER_ENABLE) && !PhEnableThemeSupport) ? WS_BORDER : 0;
+    treelistBorder = PhGetIntegerSetting(SETTING_TREE_LIST_BORDER_ENABLE) ? WS_BORDER : 0;
     treelistCustomColors = PhGetIntegerSetting(SETTING_TREE_LIST_CUSTOM_COLORS_ENABLE) ? TN_STYLE_CUSTOM_COLORS : 0;
     treelistCustomHeaderDraw = PhGetIntegerSetting(SETTING_TREE_LIST_ENABLE_HEADER_TOTALS) ? TN_STYLE_CUSTOM_HEADERDRAW : 0;
     treelistCustomDragReorder = PhGetIntegerSetting(SETTING_TREE_LIST_ENABLE_DRAG_REORDER) ? TN_STYLE_DRAG_REORDER_ROWS : 0;
@@ -870,7 +871,10 @@ VOID PhMwpOnSettingChange(
         // The user toggled the Windows light/dark preference. In Automatic mode
         // re-theme all open windows live to match.
         if (PhEnableThemeSupport && PhGetIntegerSetting(SETTING_THEME_MODE) == PhThemeModeAutomatic)
+        {
             PhApplyThemeMode(PhThemeModeAutomatic, WindowHandle);
+            PhSiNotifyChangeSettings();
+        }
     }
 
     //if (Action == SPI_SETNONCLIENTMETRICS && Metric && PhEqualStringZ(Metric, L"WindowMetrics", TRUE))
@@ -1428,6 +1432,14 @@ VOID PhMwpOnCommand(
     case ID_VIEW_EXPANDALL:
         {
             PhExpandAllProcessNodes(TRUE);
+        }
+        break;
+    case ID_VIEW_COLLAPSEALLONSTART:
+        {
+            PhSetIntegerSetting(
+                SETTING_PROCESS_TREE_COLLAPSE_ON_START,
+                !PhGetIntegerSetting(SETTING_PROCESS_TREE_COLLAPSE_ON_START)
+                );
         }
         break;
     case ID_VIEW_HIDEPROCESSESFROMOTHERUSERS:
@@ -5772,7 +5784,9 @@ PVOID PhPluginInvokeWindowCallback(
     {
     case PH_MAINWINDOW_CALLBACK_TYPE_DESTROY:
         {
-            SendMessage(PhMainWndHandle, WM_PH_DESTROY, 0, 0);
+            // Posted so callers running inside a child window's callback (e.g. the process
+            // treenew context menu) unwind before DestroyWindow frees that window's state.
+            PostMessage(PhMainWndHandle, WM_PH_DESTROY, 0, 0);
         }
         break;
     case PH_MAINWINDOW_CALLBACK_TYPE_SHOW_PROPERTIES:

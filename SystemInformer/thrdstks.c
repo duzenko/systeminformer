@@ -1680,7 +1680,7 @@ INT_PTR CALLBACK PhpThreadStacksDlgProc(
                 context->SearchWindowHandle,
                 L"Search Thread Stacks",
                 SETTING_SEARCH_THREAD_STACKS_REGEX,
-                SETTING_SEARCH_CONTROL_CASE_SENSITIVE,
+                SETTING_SEARCH_THREAD_STACKS_CASE_SENSITIVE,
                 PhpThreadStacksSearchControlCallback,
                 context
                 );
@@ -1854,6 +1854,7 @@ NTSTATUS PhpThreadStacksDialogThreadStart(
         );
 
     ShowWindow(windowHandle, SW_SHOW);
+    PhUpdateWindow(windowHandle);
     SetForegroundWindow(windowHandle);
 
     while (result = GetMessage(&message, NULL, 0, 0))

@@ -310,7 +310,7 @@ VOID AtpApplyMenuChoice(
         }
     }
 
-    InvalidateRect(Context->TreeNewHandle, NULL, FALSE);
+    PhInvalidateRect(Context->TreeNewHandle, NULL, FALSE);
 }
 
 VOID AtpShowCellPicker(
@@ -534,7 +534,7 @@ BOOLEAN NTAPI AtpToolsTreeNewCallback(
         {
             PPH_TREENEW_KEY_EVENT keyEvent = Parameter1;
 
-            if (keyEvent->VirtualKey == 'A' && GetKeyState(VK_CONTROL) < 0)
+            if (keyEvent->VirtualKey == 'A' && PhGetKeyState(VK_CONTROL))
             {
                 TreeNew_SelectRange(WindowHandle, 0, -1);
                 keyEvent->Handled = TRUE;
@@ -549,7 +549,7 @@ BOOLEAN NTAPI AtpToolsTreeNewCallback(
             {
                 POINT point = mouseEvent->Location;
 
-                ClientToScreen(WindowHandle, &point);
+                PhClientToScreen(WindowHandle, &point);
                 AtpShowCellPicker(context, (PAT_TOOL_NODE)mouseEvent->Node, mouseEvent->Column->Id, point);
             }
         }
@@ -640,14 +640,14 @@ INT_PTR CALLBACK AtOptionsDlgProc(
 
             AtpUpdateStatus(WindowHandle);
 
-            SetTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER, AT_OPTIONS_REFRESH_INTERVAL_MS, NULL);
+            PhSetTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER, AT_OPTIONS_REFRESH_INTERVAL_MS, NULL);
         }
         break;
     case WM_DESTROY:
         {
             PPH_STRING columns;
 
-            KillTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER);
+            PhKillTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER);
 
             columns = PhCmSaveSettings(context->TreeNewHandle);
             PhSetStringSetting2(SETTING_NAME_TOOLS_LISTVIEW_COLUMNS, &columns->sr);
@@ -1066,6 +1066,13 @@ static CONST AT_CLIENT_CONFIG AtClientConfigs[] =
         L"Run in a terminal."
     },
     {
+        L"Google Antigravity",
+        AtSnippetCommand,
+        L"agy mcp add systeminformer -- \"%s\"",
+        NULL,
+        L"Run in a terminal."
+    },
+    {
         L"GitHub Copilot CLI",
         AtSnippetCommand,
         L"copilot mcp add systeminformer -- \"%s\"",
@@ -1383,14 +1390,14 @@ INT_PTR CALLBACK AtAgentsDlgProc(
             AtpRefreshAgents(context);
             AtpUpdateSnippet(WindowHandle);
 
-            SetTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER, AT_OPTIONS_REFRESH_INTERVAL_MS, NULL);
+            PhSetTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER, AT_OPTIONS_REFRESH_INTERVAL_MS, NULL);
         }
         break;
     case WM_DESTROY:
         {
             PPH_STRING columns;
 
-            KillTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER);
+            PhKillTimer(WindowHandle, AT_OPTIONS_REFRESH_TIMER);
 
             columns = PhCmSaveSettings(context->TreeNewHandle);
             PhSetStringSetting2(SETTING_NAME_AGENTS_LISTVIEW_COLUMNS, &columns->sr);

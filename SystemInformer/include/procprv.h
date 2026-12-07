@@ -235,7 +235,8 @@ typedef struct _PH_PROCESS_ITEM
             ULONG IsPowerThrottling : 1;
             ULONG IsSystemProcess : 1;
             ULONG IsSecureSystem : 1;
-            ULONG Spare : 3;
+            ULONG IsTamperProtected : 1;
+            ULONG Spare : 2;
         };
     };
 
@@ -349,6 +350,7 @@ typedef struct _PH_PROCESS_RECORD
     PPH_STRING ProcessName;
     PPH_STRING FileName;
     PPH_STRING CommandLine;
+    PPH_STRING FileVersion;
     /*PPH_STRING UserName;*/
 } PH_PROCESS_RECORD, *PPH_PROCESS_RECORD;
 // end_phapppub

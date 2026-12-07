@@ -60,6 +60,7 @@ typedef struct _PH_HANDLE_SEARCH_CONTEXT
 
     PPH_STRING SearchTypeString;
     ULONG_PTR SearchMatchHandle;
+    PH_QUEUED_LOCK SearchMatchLock;
     PPH_LIST SearchResults;
     ULONG SearchResultsAddIndex;
     PH_QUEUED_LOCK SearchResultsLock;
@@ -438,7 +439,7 @@ BOOLEAN NTAPI PhpHandleObjectTreeNewCallback(
             switch (keyEvent->VirtualKey)
             {
             case 'C':
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                     SendMessage(context->WindowHandle, WM_COMMAND, ID_OBJECT_COPY, 0);
                 break;
             case VK_DELETE:
@@ -475,8 +476,15 @@ BOOLEAN NTAPI PhpHandleObjectTreeNewCallback(
             data.DefaultSortOrder = NoSortOrder;
             PhInitializeTreeNewColumnMenuEx(&data, PH_TN_COLUMN_MENU_SHOW_RESET_SORT);
 
-            data.Selection = PhShowEMenu(data.Menu, WindowHandle, PH_EMENU_SHOW_LEFTRIGHT,
-                PH_ALIGN_LEFT | PH_ALIGN_TOP, data.MouseEvent->ScreenLocation.x, data.MouseEvent->ScreenLocation.y);
+            data.Selection = PhShowEMenu(
+                data.Menu, 
+                WindowHandle,
+                PH_EMENU_SHOW_LEFTRIGHT,
+                PH_ALIGN_LEFT | PH_ALIGN_TOP, 
+                data.MouseEvent->ScreenLocation.x, 
+                data.MouseEvent->ScreenLocation.y
+                );
+
             PhHandleTreeNewColumnMenu(&data);
             PhDeleteTreeNewColumnMenu(&data);
         }
@@ -676,7 +684,7 @@ VOID PhpUpdateDropdownThemeMetrics(
     if (oldFont)
         SelectFont(comboDc, oldFont);
 
-    ReleaseDC(Context->TypeWindowHandle, comboDc);
+    PhReleaseDC(Context->TypeWindowHandle, comboDc);
 
     // Add some padding for the vertical scroll bar and margins.
     maxLength += PhGetSystemMetrics(SM_CXVSCROLL, WindowDpi) * 2;
@@ -685,6 +693,36 @@ VOID PhpUpdateDropdownThemeMetrics(
     {
         SendMessage(Context->TypeWindowHandle, CB_SETDROPPEDWIDTH, maxLength, 0);
     }
+}
+
+/**
+ * Sizes the type dropdown to the height of the search box beside it. The height of a
+ * dropdown list follows its selection field, which is reset whenever its font changes.
+ *
+ * \param Context The find objects context.
+ */
+VOID PhpUpdateTypeWindowHeight(
+    _In_ PPH_HANDLE_SEARCH_CONTEXT Context
+    )
+{
+    RECT searchRect;
+    RECT typeRect;
+    LONG itemHeight;
+
+    if (!PhGetWindowRect(Context->SearchWindowHandle, &searchRect))
+        return;
+    if (!PhGetWindowRect(Context->TypeWindowHandle, &typeRect))
+        return;
+
+    itemHeight = (LONG)SendMessage(Context->TypeWindowHandle, CB_GETITEMHEIGHT, (WPARAM)-1, 0);
+
+    if (itemHeight == CB_ERR)
+        return;
+
+    itemHeight += (searchRect.bottom - searchRect.top) - (typeRect.bottom - typeRect.top);
+
+    if (itemHeight > 0)
+        ComboBox_SetItemHeight(Context->TypeWindowHandle, -1, itemHeight);
 }
 
 VOID PhpPopulateObjectTypes(
@@ -748,7 +786,7 @@ VOID PhpPopulateObjectTypes(
         if (oldFont)
             SelectFont(comboDc, oldFont);
 
-        ReleaseDC(Context->TypeWindowHandle, comboDc);
+        PhReleaseDC(Context->TypeWindowHandle, comboDc);
 
         maxLength += PhGetSystemMetrics(SM_CXVSCROLL, PhGetWindowDpi(Context->TypeWindowHandle)) * 2;
 
@@ -862,7 +900,14 @@ static BOOLEAN MatchSearchString(
     _In_ PPH_STRINGREF Input
     )
 {
-    return PhSearchControlMatch(Context->SearchMatchHandle, Input);
+    BOOLEAN result;
+
+    // The search threads share the search control's regex match data.
+    PhAcquireQueuedLockExclusive(&Context->SearchMatchLock);
+    result = PhSearchControlMatch(Context->SearchMatchHandle, Input);
+    PhReleaseQueuedLockExclusive(&Context->SearchMatchLock);
+
+    return result;
 }
 
 static BOOLEAN MatchTypeString(
@@ -1283,6 +1328,8 @@ INT_PTR CALLBACK PhFindObjectsDlgProc(
             Edit_SetSel(context->SearchWindowHandle, 0, -1);
 
             PhInitializeWindowTheme(hwndDlg, PhEnableThemeSupport);
+
+            PhpUpdateTypeWindowHeight(context);
         }
         break;
     case WM_DESTROY:
@@ -1384,6 +1431,11 @@ INT_PTR CALLBACK PhFindObjectsDlgProc(
                             PhDereferenceObject(context);
                             break;
                         }
+
+                        // The search threads read the search control's match state.
+                        if (GetFocus() == context->SearchWindowHandle)
+                            SetFocus(context->TreeNewHandle);
+                        EnableWindow(context->SearchWindowHandle, FALSE);
 
                         PhSetDialogItemText(hwndDlg, IDOK, L"Cancel");
 
@@ -1684,6 +1736,7 @@ INT_PTR CALLBACK PhFindObjectsDlgProc(
             PhLayoutManagerLayout(&context->LayoutManager);
 
             PhpUpdateDropdownThemeMetrics(context, LOWORD(wParam));
+            PhpUpdateTypeWindowHeight(context);
 
             context->MinimumSize.left = 0;
             context->MinimumSize.top = 0;
@@ -1737,6 +1790,7 @@ INT_PTR CALLBACK PhFindObjectsDlgProc(
 
             PhSetDialogItemText(hwndDlg, IDOK, L"Find");
             EnableWindow(GetDlgItem(hwndDlg, IDOK), TRUE);
+            EnableWindow(context->SearchWindowHandle, TRUE);
             PhSetCursor(PhLoadCursor(NULL, IDC_ARROW));
 
             if ((NTSTATUS)wParam == STATUS_INSUFFICIENT_RESOURCES)

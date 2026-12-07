@@ -365,7 +365,8 @@ typedef struct _ET_DISK_NODE
 #define ETPRTNC_GPUSHAREDCOMMITTEDBYTES 42
 #define ETPRTNC_NPUDEDICATEDCOMMITTEDBYTES 43
 #define ETPRTNC_NPUSHAREDCOMMITTEDBYTES 44
-#define ETPRTNC_MAXIMUM 44
+#define ETPRTNC_GPUENGINE 45
+#define ETPRTNC_MAXIMUM 45
 #define ETPRTNC_GPUADAPTER_FIRST 0x800
 #define ETPRTNC_GPUNODE_FIRST 0x1000
 
@@ -1621,23 +1622,23 @@ PPH_STRING EtFwGetSidFullNameCachedSlow(
 
 VOID EtFwDrawCountryIcon(
     _In_ HDC hdc,
-    _In_ RECT rect,
+    _In_ PRECT rect,
     _In_ LONG Index
     );
 
 VOID EtFwShowPingWindow(
     _In_ HWND ParentWindowHandle,
-    _In_ PH_IP_ENDPOINT Endpoint
+    _In_ PPH_IP_ENDPOINT Endpoint
     );
 
 VOID EtFwShowTracerWindow(
     _In_ HWND ParentWindowHandle,
-    _In_ PH_IP_ENDPOINT Endpoint
+    _In_ PPH_IP_ENDPOINT Endpoint
     );
 
 VOID EtFwShowWhoisWindow(
     _In_ HWND ParentWindowHandle,
-    _In_ PH_IP_ENDPOINT Endpoint
+    _In_ PPH_IP_ENDPOINT Endpoint
     );
 
 //VOID EtFwShowEventProperties(

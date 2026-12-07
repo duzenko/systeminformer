@@ -19,6 +19,7 @@
  */
 
 #include <phapp.h>
+#include <sysinfo.h>
 #include <proctree.h>
 
 #include <appresolver.h>
@@ -456,6 +457,10 @@ PPH_PROCESS_NODE PhAddProcessNode(
     memset(processNode, 0, sizeof(PH_PROCESS_NODE));
     PhInitializeTreeNewNode(&processNode->Node);
 
+    // Apply only to the initial snapshot; preserve expansion state on later updates.
+    if (RunId == 1 && PhGetIntegerSetting(SETTING_PROCESS_TREE_COLLAPSE_ON_START))
+        processNode->Node.Expanded = FALSE;
+
     if (PhProcessTreeListStateHighlighting && RunId != 1)
     {
         PhChangeShStateTn(
@@ -862,9 +867,9 @@ VOID PhTickProcessNodes(
         // the client area then our InvalidateRect is a noop and we avoid the visual tearing. (dmex)
 
         if (viewParts.ScrollTickCount > 2000)
-            InvalidateRect(ProcessTreeListHandle, &rect, FALSE);
+            PhInvalidateRect(ProcessTreeListHandle, &rect, FALSE);
         else
-            InvalidateRect(ProcessTreeListHandle, NULL, FALSE);
+            PhInvalidateRect(ProcessTreeListHandle, NULL, FALSE);
     }
 
     if (ProcessTreeListHandle)
@@ -1379,7 +1384,7 @@ static VOID PhpUpdateProcessNodeImage(
                     imageMachine = mappedImage.NtHeaders->FileHeader.Machine;
                     imageTimeDateStamp = mappedImage.NtHeaders->FileHeader.TimeDateStamp;
                     imageCharacteristics = mappedImage.NtHeaders->FileHeader.Characteristics;
-    
+
                     if (mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
                     {
                         imageSubsystem = ((PIMAGE_OPTIONAL_HEADER32)&mappedImage.NtHeaders->OptionalHeader)->Subsystem;
@@ -1389,7 +1394,7 @@ static VOID PhpUpdateProcessNodeImage(
                     {
                         imageSubsystem = ((PIMAGE_OPTIONAL_HEADER64)&mappedImage.NtHeaders->OptionalHeader)->Subsystem;
                         imageDllCharacteristics = ((PIMAGE_OPTIONAL_HEADER64)&mappedImage.NtHeaders->OptionalHeader)->DllCharacteristics;
-                    }            
+                    }
 #ifdef _ARM64_
                     if (imageMachine == IMAGE_FILE_MACHINE_AMD64 || imageMachine == IMAGE_FILE_MACHINE_ARM64)
                     {
@@ -2962,6 +2967,10 @@ BEGIN_SORT_FUNCTION(Protection)
             if (sortResult == 0)
             {
                 sortResult = ucharcmp(processItem1->Protection.Level, processItem2->Protection.Level);
+                if (sortResult == 0)
+                {
+                    sortResult = ucharcmp((BOOLEAN)processItem1->IsTamperProtected, (BOOLEAN)processItem2->IsTamperProtected);
+                }
             }
         }
     }
@@ -3520,8 +3529,8 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                         PhpAggregateFieldIfNeeded(node, AggregateTypeInt64, AggregateProcessItem, processItem, FIELD_OFFSET(PH_PROCESS_ITEM, IoReadDelta.Delta), &number);
                         PhpAggregateFieldIfNeeded(node, AggregateTypeInt64, AggregateProcessItem, processItem, FIELD_OFFSET(PH_PROCESS_ITEM, IoWriteDelta.Delta), &number);
                         PhpAggregateFieldIfNeeded(node, AggregateTypeInt64, AggregateProcessItem, processItem, FIELD_OFFSET(PH_PROCESS_ITEM, IoOtherDelta.Delta), &number);
-                        number *= 1000;
-                        number /= PhProcessProviderElapsedMilliseconds;
+                        if (!PhMultiplyDivide128(number, 1000, PhProcessProviderElapsedMilliseconds, 0, &number))
+                            number = 0;
                     }
 
                     if (number != 0)
@@ -3766,8 +3775,8 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                     {
                         PhpAggregateFieldIfNeeded(node, AggregateTypeInt64, AggregateProcessItem, processItem, FIELD_OFFSET(PH_PROCESS_ITEM, IoReadDelta.Delta), &number);
                         PhpAggregateFieldIfNeeded(node, AggregateTypeInt64, AggregateProcessItem, processItem, FIELD_OFFSET(PH_PROCESS_ITEM, IoOtherDelta.Delta), &number);
-                        number *= 1000;
-                        number /= PhProcessProviderElapsedMilliseconds;
+                        if (!PhMultiplyDivide128(number, 1000, PhProcessProviderElapsedMilliseconds, 0, &number))
+                            number = 0;
                     }
 
                     if (number != 0)
@@ -3788,8 +3797,8 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                     if (processItem->IoReadDelta.Delta != processItem->IoReadDelta.Value)
                     {
                         PhpAggregateFieldIfNeeded(node, AggregateTypeInt64, AggregateProcessItem, processItem, FIELD_OFFSET(PH_PROCESS_ITEM, IoWriteDelta.Delta), &number);
-                        number *= 1000;
-                        number /= PhProcessProviderElapsedMilliseconds;
+                        if (!PhMultiplyDivide128(number, 1000, PhProcessProviderElapsedMilliseconds, 0, &number))
+                            number = 0;
                     }
 
                     if (number != 0)
@@ -4536,11 +4545,13 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                 {
                     if (processItem->Protection.Level ||
                         processItem->IsSecureProcess ||
-                        processItem->IsProtectedProcess)
+                        processItem->IsProtectedProcess ||
+                        processItem->IsTamperProtected)
                     {
                         PhMoveReference(&node->ProtectionText, PhGetProcessProtectionString(
                             processItem->Protection,
-                            (BOOLEAN)processItem->IsSecureProcess
+                            (BOOLEAN)processItem->IsSecureProcess,
+                            (BOOLEAN)processItem->IsTamperProtected
                             ));
                         getCellText->Text = PhGetStringRef(node->ProtectionText);
                     }
@@ -5128,6 +5139,7 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
             PPH_PROCESS_ITEM processItem;
             RECT rect;
             PH_GRAPH_DRAW_INFO drawInfo;
+            BOOLEAN transparentBack = FALSE;
 
             node = (PPH_PROCESS_NODE)customDraw->Node;
             processItem = node->ProcessItem;
@@ -5146,7 +5158,6 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                 drawInfo.Step = 2;
                 drawInfo.Width = rect.right - rect.left - 1 + drawInfo.Step; // leave a small gap; one more sample scrolls in from the left
                 drawInfo.Height = rect.bottom - rect.top - 1; // leave a small gap
-                drawInfo.BackColor = RGB(0x00, 0x00, 0x00);
                 break;
             }
 
@@ -5156,10 +5167,7 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
             case PHPRTLC_CPUHISTORY:
                 {
                     drawInfo.Flags = PH_GRAPH_USE_LINE_2;
-                    drawInfo.LineColor1 = PhCsColorCpuKernel;
-                    drawInfo.LineColor2 = PhCsColorCpuUser;
-                    drawInfo.LineBackColor1 = PhHalveColorBrightness(PhCsColorCpuKernel);
-                    drawInfo.LineBackColor2 = PhHalveColorBrightness(PhCsColorCpuUser);
+                    transparentBack = PhSiSetGraphStyleColors(&drawInfo, PhCsColorCpuKernel, PhCsColorCpuUser, PhGraphSurfaceCell);
 
                     PhGetDrawInfoGraphBuffers(
                         &node->CpuGraphBuffers,
@@ -5217,8 +5225,7 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
             case PHPRTLC_PRIVATEBYTESHISTORY:
                 {
                     drawInfo.Flags = 0;
-                    drawInfo.LineColor1 = PhCsColorPrivate;
-                    drawInfo.LineBackColor1 = PhHalveColorBrightness(PhCsColorPrivate);
+                    transparentBack = PhSiSetGraphStyleColors(&drawInfo, PhCsColorPrivate, 0, PhGraphSurfaceCell);
 
                     PhGetDrawInfoGraphBuffers(
                         &node->PrivateGraphBuffers,
@@ -5274,10 +5281,7 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
             case PHPRTLC_IOHISTORY:
                 {
                     drawInfo.Flags = PH_GRAPH_USE_LINE_2;
-                    drawInfo.LineColor1 = PhCsColorIoReadOther;
-                    drawInfo.LineColor2 = PhCsColorIoWrite;
-                    drawInfo.LineBackColor1 = PhHalveColorBrightness(PhCsColorIoReadOther);
-                    drawInfo.LineBackColor2 = PhHalveColorBrightness(PhCsColorIoWrite);
+                    transparentBack = PhSiSetGraphStyleColors(&drawInfo, PhCsColorIoReadOther, PhCsColorIoWrite, PhGraphSurfaceCell);
 
                     PhGetDrawInfoGraphBuffers(
                         &node->IoGraphBuffers,
@@ -5343,12 +5347,26 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                 drawInfo.Width -= drawInfo.Step;
                 PhpNeedGraphContext(customDraw->Dc, drawInfo.Width, drawInfo.Height);
 
+                // A transparent background draws on the row color the tree already painted.
+                if (transparentBack)
+                {
+                    COLORREF rowColor = GetPixel(customDraw->Dc, rect.left, rect.top + 1);
+
+                    if (rowColor == CLR_INVALID)
+                        rowColor = PhEnableThemeSupport ? PhThemeWindowBackgroundColor : GetSysColor(COLOR_WINDOW);
+
+                    drawInfo.BackColor = rowColor;
+                    drawInfo.LineBackColor1 = PhGsDeriveFillColor(drawInfo.LineColor1, rowColor, FALSE);
+                    drawInfo.LineBackColor2 = PhGsDeriveFillColor(drawInfo.LineColor2, rowColor, FALSE);
+                }
+
                 if (GraphBits)
                 {
                     FLOAT offset;
 
                     PhGetGraphScrollOffset(&ProcessTreeGraphScroll, drawInfo.Step, &offset);
                     PhDrawGraphDirectEx(GraphContext, GraphBits, &drawInfo, offset);
+
                     BitBlt(
                         customDraw->Dc,
                         rect.left,
@@ -5434,17 +5452,17 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
             switch (keyEvent->VirtualKey)
             {
             case 'C':
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                     SendMessage(PhMainWndHandle, WM_COMMAND, ID_PROCESS_COPY, 0);
                 break;
             case VK_DELETE:
-                if (GetKeyState(VK_SHIFT) >= 0)
+                if (!PhGetKeyState(VK_SHIFT))
                     SendMessage(PhMainWndHandle, WM_COMMAND, ID_PROCESS_TERMINATE, 0);
                 else
                     SendMessage(PhMainWndHandle, WM_COMMAND, ID_PROCESS_TERMINATETREE, 0);
                 break;
             case VK_RETURN:
-                if (GetKeyState(VK_CONTROL) >= 0)
+                if (!PhGetKeyState(VK_CONTROL))
                     SendMessage(PhMainWndHandle, WM_COMMAND, ID_PROCESS_PROPERTIES, 0);
                 else
                     SendMessage(PhMainWndHandle, WM_COMMAND, ID_PROCESS_OPENFILELOCATION, 0);
@@ -5786,8 +5804,8 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
                     if (number == 0)
                         break;
 
-                    number *= 1000;
-                    number /= PhProcessProviderElapsedMilliseconds;
+                    if (!PhMultiplyDivide128(number, 1000, PhProcessProviderElapsedMilliseconds, 0, &number))
+                        number = 0;
                     PhInitFormatSize(&format[0], number);
                     PhInitFormatS(&format[1], L"/s");
 
@@ -5915,7 +5933,7 @@ BOOLEAN NTAPI PhpProcessTreeNewCallback(
             PPH_TREENEW_MOUSE_EVENT mouseEvent = Parameter1;
             node = (PPH_PROCESS_NODE)mouseEvent->Node;
 
-            if (GetKeyState(VK_CONTROL) >= 0)
+            if (!PhGetKeyState(VK_CONTROL))
             {
                 PhDeselectAllProcessNodes();
             }
@@ -6347,7 +6365,7 @@ VOID PhInvalidateAllProcessNodes(
         node->IoGraphBuffers.Valid = FALSE;
     }
 
-    InvalidateRect(ProcessTreeListHandle, NULL, FALSE);
+    PhInvalidateRect(ProcessTreeListHandle, NULL, FALSE);
 }
 
 BOOLEAN PhSelectAndEnsureVisibleProcessNode(
