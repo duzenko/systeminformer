@@ -79,6 +79,7 @@ VOID PhpSetZombieProcessHandleCount(
 
 static HWND PhZombieProcessesWindowHandle = NULL;
 static HWND PhZombieProcessesListViewHandle = NULL;
+static HFONT PhZombieProcessesWindowFont = NULL;
 static PH_LAYOUT_MANAGER WindowLayoutManager;
 static RECT MinimumSize;
 
@@ -106,7 +107,10 @@ VOID PhShowZombieProcessesDialog(
     }
 
     if (!IsWindowVisible(PhZombieProcessesWindowHandle))
+    {
         ShowWindow(PhZombieProcessesWindowHandle, SW_SHOW);
+        PhUpdateWindow(PhZombieProcessesWindowHandle);
+    }
     else
         SetForegroundWindow(PhZombieProcessesWindowHandle);
 }
@@ -136,7 +140,7 @@ VOID PhZombieProcessesCleanupList(
         PPH_STRING string = PhFormatString(L"%u zombie process(es), %u terminated process(es).",
             NumberOfZombieProcesses, NumberOfTerminatedProcesses);
         PhSetDialogItemText(PhZombieProcessesWindowHandle, IDC_DESCRIPTION, string->Buffer);
-        InvalidateRect(GetDlgItem(PhZombieProcessesWindowHandle, IDC_DESCRIPTION), NULL, TRUE);
+        PhInvalidateRect(GetDlgItem(PhZombieProcessesWindowHandle, IDC_DESCRIPTION), NULL, TRUE);
         PhDereferenceObject(string);
     }
 }
@@ -154,10 +158,7 @@ _Function_class_(USER_THREAD_START_ROUTINE)
 {
     NTSTATUS status;
     PPH_LIST processList;
-
-    ExtendedListView_SetRedraw(PhZombieProcessesListViewHandle, FALSE);
-    ListView_DeleteAllItems(PhZombieProcessesListViewHandle);
-    ExtendedListView_SetRedraw(PhZombieProcessesListViewHandle, TRUE);
+    HWND windowHandle = Context;
 
     processList = PhCreateList(100);
 
@@ -167,9 +168,9 @@ _Function_class_(USER_THREAD_START_ROUTINE)
         processList
         );
 
-    if (PhZombieProcessesWindowHandle)
-        PostMessage(PhZombieProcessesWindowHandle, WM_PH_UPDATE_DIALOG, status, (LPARAM)processList);
-    else
+    // The window handle is captured when the scan starts. The global is cleared by WM_DESTROY
+    // and may be read concurrently, so it is never used here; a dead window fails the post.
+    if (!PostMessage(windowHandle, WM_PH_UPDATE_DIALOG, status, (LPARAM)processList))
         PhZombieProcessesCleanupList(processList);
 
     return STATUS_SUCCESS;
@@ -213,8 +214,11 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
             PhAddLayoutItem(&WindowLayoutManager, GetDlgItem(hwndDlg, IDC_SCAN), NULL, PH_ANCHOR_RIGHT | PH_ANCHOR_BOTTOM);
             PhAddLayoutItem(&WindowLayoutManager, GetDlgItem(hwndDlg, IDOK), NULL, PH_ANCHOR_RIGHT | PH_ANCHOR_BOTTOM);
 
+            PhZombieProcessesWindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(hwndDlg));
+
             PhSetListViewStyle(lvHandle, TRUE, TRUE);
             PhSetControlTheme(lvHandle, L"explorer");
+            SetWindowFont(lvHandle, PhZombieProcessesWindowFont, FALSE);
             PhAddListViewColumn(lvHandle, 0, 0, 0, LVCFMT_LEFT, 320, L"Process");
             PhAddListViewColumn(lvHandle, 1, 1, 1, LVCFMT_LEFT, 60, L"PID");
             PhAddListViewColumn(lvHandle, 2, 2, 2, LVCFMT_RIGHT, 70, L"Handles");
@@ -256,6 +260,13 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
             PhSaveListViewColumnsToSetting(SETTING_ZOMBIE_PROCESSES_LIST_VIEW_COLUMNS, PhZombieProcessesListViewHandle);
 
             PhZombieProcessesCleanupList(ProcessesList);
+            ProcessesList = NULL;
+
+            if (PhZombieProcessesWindowFont)
+            {
+                DeleteFont(PhZombieProcessesWindowFont);
+                PhZombieProcessesWindowFont = NULL;
+            }
 
             PhZombieProcessesWindowHandle = NULL;
         }
@@ -276,7 +287,12 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
 
                     method = PH_AUTO(PhGetWindowText(GetDlgItem(hwndDlg, IDC_METHOD)));
 
-                    PhZombieProcessesCleanupList(NULL);
+                    // The list view items reference the entries, remove them before freeing the list.
+                    ExtendedListView_SetRedraw(PhZombieProcessesListViewHandle, FALSE);
+                    ListView_DeleteAllItems(PhZombieProcessesListViewHandle);
+                    ExtendedListView_SetRedraw(PhZombieProcessesListViewHandle, TRUE);
+
+                    PhZombieProcessesCleanupList(ProcessesList);
 
                     ProcessesList = PhCreateList(40);
 
@@ -296,9 +312,15 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
                     NumberOfZombieProcesses = 0;
                     NumberOfTerminatedProcesses = 0;
 
+                    PhSetDialogItemText(hwndDlg, IDC_DESCRIPTION, PhaFormatString(
+                        L"Scanning (%s)...",
+                        PhGetStringOrEmpty(method)
+                        )->Buffer);
+                    PhInvalidateRect(GetDlgItem(hwndDlg, IDC_DESCRIPTION), NULL, TRUE);
+
                     EnableWindow(GetDlgItem(hwndDlg, IDC_SCAN), FALSE);
 
-                    PhCreateThread2(PhZombieProcessesThread, NULL);
+                    PhCreateThread2(PhZombieProcessesThread, hwndDlg);
                 }
                 break;
             case IDC_TERMINATE:
@@ -519,6 +541,11 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+                PhSwapReferenceFont(&PhZombieProcessesWindowFont, PhZombieProcessesListViewHandle, windowFont, TRUE);
+
             PhLayoutManagerUpdate(&WindowLayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&WindowLayoutManager);
         }
@@ -602,6 +629,9 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
             ExtendedListView_SortItems(PhZombieProcessesListViewHandle);
             ExtendedListView_SetRedraw(PhZombieProcessesListViewHandle, TRUE);
 
+            // The entries are now owned by ProcessesList.
+            PhDereferenceObject(list);
+
             if (NT_SUCCESS(status))
             {
                 PhSetDialogItemText(hwndDlg, IDC_DESCRIPTION, PhaFormatString(
@@ -609,10 +639,13 @@ INT_PTR CALLBACK PhpZombieProcessesDlgProc(
                     NumberOfZombieProcesses,
                     NumberOfTerminatedProcesses
                     )->Buffer);
-                InvalidateRect(GetDlgItem(hwndDlg, IDC_DESCRIPTION), NULL, TRUE);
+                PhInvalidateRect(GetDlgItem(hwndDlg, IDC_DESCRIPTION), NULL, TRUE);
             }
             else
             {
+                PhSetDialogItemText(hwndDlg, IDC_DESCRIPTION, L"Scan failed.");
+                PhInvalidateRect(GetDlgItem(hwndDlg, IDC_DESCRIPTION), NULL, TRUE);
+
                 PhShowStatus(hwndDlg, L"Unable to perform the scan", status, 0);
             }
 
@@ -852,7 +885,8 @@ NTSTATUS PhpCreateProcessItemForZombieProcess(
             return STATUS_SUCCESS;
         }
 
-        NtClose(processHandle);
+        // N.B. PhCreateProcessItemFromHandle always takes ownership of processHandle.
+        status = STATUS_UNSUCCESSFUL;
     }
 
     return status;

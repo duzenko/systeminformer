@@ -331,7 +331,7 @@ VOID PvEnumerateExceptionEntries(
                     PhPrintPointer(value, UlongToPtr(entry->UnwindData));
                     PhSetListViewSubItem(Context->ListViewHandle, lvItemIndex, 4, value);
 
-                    if (!NT_SUCCESS(PhMappedImageRvaToVa(&PvMappedImage, entry->UnwindData, &data)) && data->Version == 0)
+                    if (NT_SUCCESS(PhMappedImageRvaToVa(&PvMappedImage, entry->UnwindData, &data)) && data->Version == 0)
                     {
                         ULONG functionLength = data->FunctionLength << 2;
 
@@ -590,7 +590,7 @@ INT_PTR CALLBACK PvpPeExceptionDlgProc(
             SetBkMode((HDC)wParam, TRANSPARENT);
             SetTextColor((HDC)wParam, RGB(0, 0, 0));
             SetDCBrushColor((HDC)wParam, RGB(255, 255, 255));
-            return (INT_PTR)PhGetStockBrush(DC_BRUSH);
+            return (INT_PTR)PhStockDcBrush;
         }
         break;
     }

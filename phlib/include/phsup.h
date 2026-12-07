@@ -486,7 +486,9 @@ FORCEINLINE int wcsicmp2(
         return 1;
 }
 
-typedef int (__cdecl *PC_COMPARE_FUNCTION)(void *, const void *, const void *);
+typedef _Function_class_(C_COMPARE_FUNCTION)
+int __cdecl C_COMPARE_FUNCTION(void *, const void *, const void *);
+typedef C_COMPARE_FUNCTION* PC_COMPARE_FUNCTION;
 
 //
 // Synchronization
@@ -904,8 +906,7 @@ PhMultiplyDivide(
     _In_ CONST ULONG Denominator
     )
 {
-    //return (((ULONG64)Number * (ULONG64)Numerator + (ULONG64)Denominator / 2) / (ULONG64)Denominator);
-    return UInt32Div32To64(UInt32Add32To64(UInt32Mul32To64(Number, Numerator), UInt32Div32To64(Denominator, 2)), Denominator);
+    return (((ULONG64)Number * (ULONG64)Numerator + (ULONG64)Denominator / 2) / (ULONG64)Denominator);
 }
 
 /**

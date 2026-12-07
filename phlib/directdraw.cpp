@@ -10,6 +10,7 @@
  */
 
 #include <ph.h>
+#include <utility>
 #include <guisup.h>
 #include <settings.h>
 #include <mapldr.h>
@@ -81,7 +82,7 @@ static Bitmap* PhGdiplusCreateBitmapFromDIB(
 {
     DIBSECTION dib = {};
 
-    if (GetObject(OriginalBitmap, sizeof(DIBSECTION), &dib) == sizeof(DIBSECTION))
+    if (std::cmp_equal(GetObject(OriginalBitmap, sizeof(DIBSECTION), &dib), sizeof(DIBSECTION)))
     {
         LONG width = dib.dsBmih.biWidth;
         LONG height = dib.dsBmih.biHeight;
@@ -111,7 +112,7 @@ HICON PhGdiplusConvertBitmapToIcon(
 
         RtlZeroMemory(&dib, sizeof(DIBSECTION));
 
-        if (GetObject(OriginalBitmap, sizeof(DIBSECTION), &dib) != sizeof(DIBSECTION))
+        if (std::cmp_not_equal(GetObject(OriginalBitmap, sizeof(DIBSECTION), &dib), sizeof(DIBSECTION)))
             return nullptr;
 
         LONG width = dib.dsBmih.biWidth;
@@ -183,8 +184,8 @@ HICON PhConvertBitmapToIcon(
 
     RtlZeroMemory(&dib, sizeof(DIBSECTION));
 
-    if (GetObject(OriginalBitmap, sizeof(DIBSECTION), &dib) != sizeof(DIBSECTION))
-        return NULL;
+    if (std::cmp_not_equal(GetObject(OriginalBitmap, sizeof(DIBSECTION), &dib), sizeof(DIBSECTION)))
+        return nullptr;
 
     // Create a 32bpp ARGB DIB section for the output color bitmap
     RtlZeroMemory(&bitmapInfo, sizeof(BITMAPINFO));
@@ -196,31 +197,31 @@ HICON PhConvertBitmapToIcon(
     bitmapInfo.bmiHeader.biCompression = BI_RGB;
 
     // hdc is ignored when using DIB_RGB_COLORS, NULL is safe.
-    colorBitmap = CreateDIBSection(NULL, &bitmapInfo, DIB_RGB_COLORS, &colorBits, NULL, 0);
+    colorBitmap = CreateDIBSection(nullptr, &bitmapInfo, DIB_RGB_COLORS, &colorBits, nullptr, 0);
     if (!colorBitmap)
-        return NULL;
+        return nullptr;
 
     // Fill the color bitmap with the background color (as premultiplied ARGB)
     {
-        PULONG pixels = (PULONG)colorBits;
-        ULONG pixelCount = (ULONG)Width * (ULONG)Height;
+        PULONG pixels = static_cast<PULONG>(colorBits);
+        ULONG pixelCount = static_cast<ULONG>(Width) * static_cast<ULONG>(Height);
         ULONG bgArgb;
 
         // COLORREF is 0x00BBGGRR; convert to ARGB 0xAARRGGBB for the DIB
         bgArgb = (0xFF << 24) | // fully opaque
-            ((ULONG)GetRValue(Background) << 16) |
-            ((ULONG)GetGValue(Background) << 8) |
-            ((ULONG)GetBValue(Background));
+            (static_cast<ULONG>(GetRValue(Background)) << 16) |
+            (static_cast<ULONG>(GetGValue(Background)) << 8) |
+            static_cast<ULONG>(GetBValue(Background));
 
-        for (ULONG i = 0; i < pixelCount; i++)
+        for (ULONG i = 0; std::cmp_less(i, pixelCount); i++)
         {
             pixels[i] = bgArgb;
         }
     }
 
     // AlphaBlend the source bitmap onto the background
-    srcDc = CreateCompatibleDC(NULL);
-    dstDc = CreateCompatibleDC(NULL);
+    srcDc = CreateCompatibleDC(nullptr);
+    dstDc = CreateCompatibleDC(nullptr);
     oldSrcBitmap = SelectBitmap(srcDc, OriginalBitmap);
     oldDstBitmap = SelectBitmap(dstDc, colorBitmap);
 
@@ -251,16 +252,16 @@ HICON PhConvertBitmapToIcon(
     DeleteDC(dstDc);
 
     // Create the monochrome mask bitmap (all zeros = fully opaque icon)
-    maskBitmap = CreateBitmap(Width, Height, 1, 1, NULL);
+    maskBitmap = CreateBitmap(Width, Height, 1, 1, nullptr);
     if (!maskBitmap)
     {
         DeleteBitmap(colorBitmap);
-        return NULL;
+        return nullptr;
     }
 
     // Zero the mask (0 = opaque everywhere)
     {
-        HDC maskDc = CreateCompatibleDC(NULL);
+        HDC maskDc = CreateCompatibleDC(nullptr);
         HBITMAP oldMask = SelectBitmap(maskDc, maskBitmap);
         RECT r = { 0, 0, Width, Height };
 
@@ -289,7 +290,6 @@ HICON PhConvertBitmapToIcon(
 #ifdef PHNT_TRANSPARENT_BITMAP
 #include <uxtheme.h>
 #include <algorithm>
-#pragma comment(lib, "uxtheme.lib")
 
 VOID PhUpdateTransparentBackgroundWindow(
     _In_ HWND WindowHandle,
@@ -300,21 +300,21 @@ VOID PhUpdateTransparentBackgroundWindow(
     SIZE windowSize;
     POINT windowPoint = { 0, 0 };
     BLENDFUNCTION blendFunction = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    BP_PAINTPARAMS paintParams = { sizeof(paintParams) };
+    PH_PAINTPARAMS paintParams = { sizeof(paintParams) };
     HDC bufferHdc;
-    HPAINTBUFFER paintBuffer;
+    PH_BUFFERED_PAINT paintBuffer;
 
     hdc = GetDC(WindowHandle);
 
     windowSize.cx = ClientRect->right - ClientRect->left;
     windowSize.cy = ClientRect->bottom - ClientRect->top;
 
-    paintParams.dwFlags = BPPF_ERASE; // Clear rectangle to ARGB 0,0,0,0
-    paintParams.pBlendFunction = &blendFunction;
+    paintParams.Flags = BPPF_ERASE | BPPF_NOCLIP; // Clear rectangle to ARGB 0,0,0,0
+    paintParams.BlendFunction = &blendFunction;
 
-    if (paintBuffer = BeginBufferedPaint(hdc, ClientRect, BPBF_TOPDOWNDIB, &paintParams, &bufferHdc))
+    if (PhBeginBufferedPaint(hdc, ClientRect, PHBF_TOPDOWNDIB, &paintParams, &paintBuffer, &bufferHdc))
     {
-        BufferedPaintSetAlpha(paintBuffer, ClientRect, 128);
+        PhBufferedPaintSetAlpha(&paintBuffer, ClientRect, 128);
 
         UpdateLayeredWindow(
             WindowHandle,
@@ -328,7 +328,7 @@ VOID PhUpdateTransparentBackgroundWindow(
             ULW_ALPHA
             );
 
-        EndBufferedPaint(paintBuffer, FALSE);
+        PhEndBufferedPaint(&paintBuffer, FALSE);
     }
     else
     {
@@ -377,7 +377,7 @@ VOID PhUpdateTransparentBackgroundWindow(
         DeleteDC(bufferHdc);
     }
 
-    ReleaseDC(WindowHandle, hdc);
+    PhReleaseDC(WindowHandle, hdc);
 }
 #endif
 
@@ -426,7 +426,7 @@ LRESULT CALLBACK PhTransparentBackgroundWindowCallback(
             SetLayeredWindowAttributes(
                 WindowHandle,
                 0,
-                static_cast<BYTE>(255 * (100 - OpacityPercent) / 100),
+                255 * (100 - OpacityPercent) / 100,
                 LWA_ALPHA
                 );
 #endif
@@ -450,7 +450,7 @@ LRESULT CALLBACK PhTransparentBackgroundWindowCallback(
             HDC hdc = reinterpret_cast<HDC>(wParam);
             RECT clientRect;
 
-            if (GetClipBox(hdc, &clientRect) <= NULLREGION)
+            if (std::cmp_less_equal(GetClipBox(hdc, &clientRect), NULLREGION))
                 return TRUE;
 
             FillRect(hdc, &clientRect, PhGetStockBrush(BLACK_BRUSH));
@@ -487,7 +487,7 @@ HWND PhCreateBackgroundWindow(
     HWND windowHandle;
     RECT windowRect = { 0 };
 
-    if (WindowsVersion < WINDOWS_8)
+    if (std::cmp_less(WindowsVersion, WINDOWS_8))
         return nullptr;
 
     if (!PhGetClientRect(ParentWindowHandle, &windowRect))
@@ -512,7 +512,7 @@ HWND PhCreateBackgroundWindow(
         PhEndInitOnce(&initOnce);
     }
 
-    if (windowAtom == INVALID_ATOM)
+    if (std::cmp_equal(windowAtom, INVALID_ATOM))
         return nullptr;
 
     windowHandle = CreateWindowEx(
@@ -543,6 +543,7 @@ HWND PhCreateBackgroundWindow(
         0,
         SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
         );
+    PhUpdateWindow(windowHandle);
 
     return windowHandle;
 }
@@ -630,7 +631,7 @@ BOOL CALLBACK PhWindowFromPointEnumProc(
     PPH_WINDOW_FROM_POINT_CONTEXT context;
     RECT windowRect;
 
-    context = (PPH_WINDOW_FROM_POINT_CONTEXT)lParam;
+    context = reinterpret_cast<PPH_WINDOW_FROM_POINT_CONTEXT>(lParam);
 
     if (WindowHandle == context->SnapshotWindow)
         return TRUE;
@@ -644,7 +645,7 @@ BOOL CALLBACK PhWindowFromPointEnumProc(
     if (!PhGetWindowRect(WindowHandle, &windowRect))
         return TRUE;
 
-    if (!PtInRect(&windowRect, context->Point))
+    if (!PhPtInRect(&windowRect, &context->Point))
         return TRUE;
 
     context->WindowHandle = WindowHandle;
@@ -664,7 +665,7 @@ HWND PhWindowFromPointBelowSnapshot(
     context.WindowHandle = nullptr;
     context.Point = Point;
 
-    EnumWindows(PhWindowFromPointEnumProc, (LPARAM)&context);
+    EnumWindows(PhWindowFromPointEnumProc, reinterpret_cast<LPARAM>(&context));
 
     windowHandle = context.WindowHandle;
 
@@ -674,7 +675,7 @@ HWND PhWindowFromPointBelowSnapshot(
         HWND childWindowHandle;
 
         clientPoint = Point;
-        ScreenToClient(windowHandle, &clientPoint);
+        PhScreenToClient(windowHandle, &clientPoint);
 
         childWindowHandle = ChildWindowFromPointEx(
             windowHandle,
@@ -745,7 +746,7 @@ BOOLEAN PhCreateWindowSnapshotSelection(
         SRCCOPY
         );
 
-    ReleaseDC(nullptr, screenDC);
+    PhReleaseDC(nullptr, screenDC);
 
     if (!PhCreateBlurredWindowSnapshotBitmap(Context))
     {
@@ -756,7 +757,7 @@ BOOLEAN PhCreateWindowSnapshotSelection(
     {
         static RTL_ATOM windowAtom = RTL_ATOM_INVALID_ATOM;
 
-        if (windowAtom == RTL_ATOM_INVALID_ATOM)
+        if (std::cmp_equal(windowAtom, RTL_ATOM_INVALID_ATOM))
         {
             WNDCLASSEX wcex;
 
@@ -765,7 +766,7 @@ BOOLEAN PhCreateWindowSnapshotSelection(
             wcex.style = CS_HREDRAW | CS_VREDRAW;
             wcex.lpfnWndProc = PhWindowSnapshotSelectionWndProc;
             wcex.hCursor = PhLoadCursor(nullptr, IDC_CROSS);
-            wcex.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+            wcex.hbrBackground = static_cast<HBRUSH>(PhGetStockObject(BLACK_BRUSH));
             wcex.lpszClassName = L"PhWindowSnapshotSelectionWindow";
             windowAtom = RegisterClassEx(&wcex);
         }
@@ -795,6 +796,7 @@ BOOLEAN PhCreateWindowSnapshotSelection(
     Context->IsActive = TRUE;
 
     ShowWindow(Context->SnapshotWindow, SW_SHOWNA);
+    PhUpdateWindow(Context->SnapshotWindow);
     SetWindowPos(
         Context->SnapshotWindow,
         HWND_TOPMOST,
@@ -804,7 +806,7 @@ BOOLEAN PhCreateWindowSnapshotSelection(
         0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
         );
-    UpdateWindow(Context->SnapshotWindow);
+    PhUpdateWindow(Context->SnapshotWindow);
     SetForegroundWindow(Context->SnapshotWindow);
     SetFocus(Context->SnapshotWindow);
 
@@ -876,7 +878,7 @@ BOOLEAN PhCreateBlurredWindowSnapshotBitmap(
     screenWidth = Context->ScreenRect.right - Context->ScreenRect.left;
     screenHeight = Context->ScreenRect.bottom - Context->ScreenRect.top;
 
-    if (screenWidth <= 0 || screenHeight <= 0)
+    if (std::cmp_less_equal(screenWidth, 0) || std::cmp_less_equal(screenHeight, 0))
         return FALSE;
 
     Context->BlurredDC = CreateCompatibleDC(nullptr);
@@ -896,10 +898,10 @@ BOOLEAN PhCreateBlurredWindowSnapshotBitmap(
     smallWidth = screenWidth / 24;
     smallHeight = screenHeight / 24;
 
-    if (smallWidth < 1)
+    if (std::cmp_less(smallWidth, 1))
         smallWidth = 1;
 
-    if (smallHeight < 1)
+    if (std::cmp_less(smallHeight, 1))
         smallHeight = 1;
 
     smallDC = CreateCompatibleDC(nullptr);
@@ -983,14 +985,14 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
 {
     PPH_WINDOW_SNAPSHOT_CONTEXT context;
 
-    if (WindowMessage == WM_CREATE)
+    if (std::cmp_equal(WindowMessage, WM_CREATE))
     {
-        context = (PPH_WINDOW_SNAPSHOT_CONTEXT)((CREATESTRUCT*)lParam)->lpCreateParams;
+        context = static_cast<PPH_WINDOW_SNAPSHOT_CONTEXT>(reinterpret_cast<CREATESTRUCT*>(lParam)->lpCreateParams);
         PhSetWindowContext(WindowHandle, 0xFF, context);
     }
     else
     {
-        context = (PPH_WINDOW_SNAPSHOT_CONTEXT)PhGetWindowContext(WindowHandle, 0xFF);
+        context = static_cast<PPH_WINDOW_SNAPSHOT_CONTEXT>(PhGetWindowContext(WindowHandle, 0xFF));
     }
 
     if (!context)
@@ -1003,15 +1005,17 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
         PhRemoveWindowContext(WindowHandle, 0xFF);
         break;
     case WM_SHOWWINDOW:
-        if (wParam)
         {
-            InvalidateRect(WindowHandle, nullptr, TRUE);
-            UpdateWindow(WindowHandle);
+            if (wParam)
+            {
+                PhInvalidateRect(WindowHandle, nullptr, FALSE);
+                PhUpdateWindow(WindowHandle);
+            }
         }
         break;
     case WM_ACTIVATE:
-        if (LOWORD(wParam) != WA_INACTIVE)
-            InvalidateRect(WindowHandle, nullptr, FALSE);
+        if (std::cmp_not_equal(LOWORD(wParam), WA_INACTIVE))
+            PhInvalidateRect(WindowHandle, nullptr, FALSE);
         break;
     case WM_ERASEBKGND:
         return TRUE;
@@ -1026,7 +1030,7 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
             {
                 RECT clientRect;
 
-                GetClientRect(WindowHandle, &clientRect);
+                PhGetClientRect(WindowHandle, &clientRect);
 
                 if (context->BlurredDC && context->BlurredBitmap)
                 {
@@ -1042,8 +1046,8 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
                 }
 
                 if (
-                    context->HighlightRect.right > context->HighlightRect.left &&
-                    context->HighlightRect.bottom > context->HighlightRect.top
+                    std::cmp_greater(context->HighlightRect.right, context->HighlightRect.left) &&
+                    std::cmp_greater(context->HighlightRect.bottom, context->HighlightRect.top)
                     )
                 {
                     RECT highlightRect;
@@ -1102,7 +1106,7 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
             point.x = GET_X_LPARAM(lParam);
             point.y = GET_Y_LPARAM(lParam);
 
-            ClientToScreen(WindowHandle, &point);
+            PhClientToScreen(WindowHandle, &point);
             windowUnderCursor = PhWindowFromPointBelowSnapshot(WindowHandle, point);
 
             if (
@@ -1119,16 +1123,16 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
                     context->TargetWindow = windowUnderCursor;
                     context->HighlightRect = clippedRect;
 
-                    InvalidateRect(WindowHandle, nullptr, FALSE);
-                    UpdateWindow(WindowHandle);
+                    PhInvalidateRect(WindowHandle, nullptr, FALSE);
+                    PhUpdateWindow(WindowHandle);
                 }
             }
             else if (context->TargetWindow)
             {
                 context->TargetWindow = nullptr;
                 memset(&context->HighlightRect, 0, sizeof(RECT));
-                InvalidateRect(WindowHandle, nullptr, FALSE);
-                UpdateWindow(WindowHandle);
+                PhInvalidateRect(WindowHandle, nullptr, FALSE);
+                PhUpdateWindow(WindowHandle);
             }
         }
         return 0;
@@ -1139,7 +1143,7 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
             point.x = GET_X_LPARAM(lParam);
             point.y = GET_Y_LPARAM(lParam);
 
-            ClientToScreen(WindowHandle, &point);
+            PhClientToScreen(WindowHandle, &point);
             context->TargetWindow = PhWindowFromPointBelowSnapshot(WindowHandle, point);
 
             context->IsActive = FALSE;
@@ -1147,7 +1151,7 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
         }
         return 0;
     case WM_KEYDOWN:
-        if (wParam == VK_ESCAPE)
+        if (std::cmp_equal(wParam, VK_ESCAPE))
         {
             context->TargetWindow = nullptr;
             context->IsActive = FALSE;
@@ -1156,7 +1160,7 @@ LRESULT CALLBACK PhWindowSnapshotSelectionWndProc(
         }
         break;
     case WM_SETCURSOR:
-        SetCursor(PhLoadCursor(nullptr, IDC_CROSS));
+        PhSetCursor(PhLoadCursor(nullptr, IDC_CROSS));
         return TRUE;
     }
 
@@ -1180,7 +1184,7 @@ HWND PhSelectWindowFromScreenSnapshot(
 
         result = GetMessage(&message, nullptr, 0, 0);
 
-        if (result <= 0)
+        if (std::cmp_less_equal(result, 0))
         {
             context.IsActive = FALSE;
             break;
@@ -1213,7 +1217,7 @@ static LRESULT CALLBACK PhWindowTargetingOverlayWndProc(
 {
     PPH_WINDOW_TARGETING_CONTEXT context;
 
-    if (WindowMessage == WM_CREATE)
+    if (std::cmp_equal(WindowMessage, WM_CREATE))
     {
         context = static_cast<PPH_WINDOW_TARGETING_CONTEXT>(reinterpret_cast<CREATESTRUCT*>(lParam)->lpCreateParams);
         PhSetWindowContext(WindowHandle, 0xFF, context);
@@ -1248,7 +1252,7 @@ static LRESULT CALLBACK PhWindowTargetingOverlayWndProc(
                 oldDc = SaveDC(hdc);
                 pen = CreatePen(PS_INSIDEFRAME, 2, RGB(0x60, 0x60, 0x60));
                 SelectPen(hdc, pen);
-                brush = PhGetStockBrush(NULL_BRUSH);
+                brush = PhStockNullBrush;
                 SelectBrush(hdc, brush);
                 Rectangle(hdc, borderRect.left, borderRect.top, borderRect.right, borderRect.bottom);
                 RestoreDC(hdc, oldDc);
@@ -1274,7 +1278,7 @@ BOOLEAN PhEnsureWindowTargetingOverlayWindow(
 
     if (PhBeginInitOnce(&initOnce))
     {
-        WNDCLASSEX wcex = { 0 };
+        WNDCLASSEX wcex;
 
         memset(&wcex, 0, sizeof(WNDCLASSEX));
         wcex.cbSize = sizeof(WNDCLASSEX);
@@ -1288,7 +1292,7 @@ BOOLEAN PhEnsureWindowTargetingOverlayWindow(
         PhEndInitOnce(&initOnce);
     }
 
-    if (windowAtom == RTL_ATOM_INVALID_ATOM)
+    if (std::cmp_equal(windowAtom, RTL_ATOM_INVALID_ATOM))
         return FALSE;
 
     if (!Context->OverlayWindowHandle)
@@ -1385,7 +1389,8 @@ VOID PhUpdateWindowTargetingOverlay(
     }
 
     ShowWindow(Context->OverlayWindowHandle, SW_SHOWNOACTIVATE);
-    InvalidateRect(Context->OverlayWindowHandle, nullptr, TRUE);
+    PhUpdateWindow(Context->OverlayWindowHandle);
+    //InvalidateRect(Context->OverlayWindowHandle, nullptr, TRUE);
 }
 
 VOID PhHideWindowTargetingOverlayForHitTest(
@@ -1437,14 +1442,14 @@ VOID PhDrawWindowBorderForTargeting(
         pen = CreatePen(PS_INSIDEFRAME, penWidth, RGB(0x00, 0x00, 0x00));
         SelectPen(hdc, pen);
 
-        brush = PhGetStockBrush(NULL_BRUSH);
+        brush = PhStockNullBrush;
         SelectBrush(hdc, brush);
 
         Rectangle(hdc, 0, 0, rect.right - rect.left, rect.bottom - rect.top);
 
         RestoreDC(hdc, oldDc);
         DeletePen(pen);
-        ReleaseDC(WindowHandle, hdc);
+        PhReleaseDC(WindowHandle, hdc);
     }
 }
 
@@ -1676,22 +1681,22 @@ HWND PhSelectWindowFromScreenTargeting(
 
         result = GetMessage(&message, nullptr, 0, 0);
 
-        if (result <= 0)
+        if (std::cmp_less_equal(result, 0))
             break;
 
-        if (message.message == WM_KEYDOWN && message.wParam == VK_ESCAPE)
+        if (std::cmp_equal(message.message, WM_KEYDOWN) && std::cmp_equal(message.wParam, VK_ESCAPE))
         {
             context.TargetWindowHandle = nullptr;
             context.Completed = TRUE;
             break;
         }
 
-        if (message.message == WM_MOUSEMOVE)
+        if (std::cmp_equal(message.message, WM_MOUSEMOVE))
         {
             POINT cursorPos;
             HWND windowHandle;
 
-            GetCursorPos(&cursorPos);
+            PhGetCursorPos(&cursorPos);
 
             if (OverlayHighlight)
                 PhHideWindowTargetingOverlayForHitTest(&context);
@@ -1721,11 +1726,11 @@ HWND PhSelectWindowFromScreenTargeting(
             continue;
         }
 
-        if (message.message == WM_LBUTTONUP || message.message == WM_LBUTTONDOWN)
+        if (std::cmp_equal(message.message, WM_LBUTTONUP) || std::cmp_equal(message.message, WM_LBUTTONDOWN))
         {
             POINT cursorPos;
 
-            GetCursorPos(&cursorPos);
+            PhGetCursorPos(&cursorPos);
 
             if (OverlayHighlight)
                 PhHideWindowTargetingOverlayForHitTest(&context);
@@ -1893,8 +1898,13 @@ HWND PhSelectWindowFromScreenTargeting(
 #define PH_WINDOW_SHADOW_MARGIN 16      // Width of the shadow margin at 96 DPI.
 #define PH_WINDOW_SHADOW_RADIUS 8       // Corner radius of the owner popup at 96 DPI.
 #define PH_WINDOW_SHADOW_OPACITY 0.30f  // Peak shadow alpha (0.0 to 1.0).
-#define PH_WINDOW_SHADOW_DARK_MARGIN 24 // Wider shadow margin in dark theme at 96 DPI.
-#define PH_WINDOW_SHADOW_DARK_OPACITY 0.60f // Stronger contrast against dark backgrounds.
+#define PH_WINDOW_SHADOW_FALLOFF 2.0f   // Falloff exponent (higher concentrates the shadow near the edge).
+#define PH_WINDOW_SHADOW_DARK_MARGIN 14 // Shadow margin in dark theme at 96 DPI.
+#define PH_WINDOW_SHADOW_DARK_OPACITY 0.75f // Stronger contrast against dark backgrounds.
+// The black shadow scales the pixels beneath it, so a wide gradual falloff is
+// invisible over the dark background but visibly dims bright text. A steep
+// falloff keeps the darkening at the edge, like the native Windows 11 shadow. (dmex)
+#define PH_WINDOW_SHADOW_DARK_FALLOFF 3.5f
 #define PH_WINDOW_SHADOW_PROPERTY ((ULONG)'shdw')
 #define PH_WINDOW_SHADOW_CONTEXT_PROPERTY ((ULONG)'shdc')
 #define PH_WINDOW_SHADOW_MAX_OCCLUDERS 8
@@ -1905,6 +1915,7 @@ typedef struct _PH_WINDOW_SHADOW_CONTEXT
     LONG ContentHeight;
     LONG Margin;
     FLOAT Opacity;
+    FLOAT Falloff;
     LONG Radius;
     PH_WINDOW_SHADOW_SIDE Sides;
     LONG MarginLeft;
@@ -1994,14 +2005,14 @@ BOOLEAN PhIsPointInWindowShadowExclusion(
     _In_ LONG y
     )
 {
-    for (ULONG i = 0; i < RTL_NUMBER_OF(Context->ExcludeRect); i++)
+    for (ULONG i = 0; std::cmp_less(i, RTL_NUMBER_OF(Context->ExcludeRect)); i++)
     {
         PRECT rect = &Context->ExcludeRect[i];
         FLOAT radius = (FLOAT)Context->ExcludeRadius[i];
         FLOAT deltaX = 0.0f;
         FLOAT deltaY = 0.0f;
 
-        if (!(x >= rect->left && x < rect->right && y >= rect->top && y < rect->bottom))
+        if (!(std::cmp_greater_equal(x, rect->left) && x < rect->right && y >= rect->top && std::cmp_less(y, rect->bottom)))
             continue;
 
         // Windows 11 rounds the occluder corners, so the shadow stays visible
@@ -2031,14 +2042,14 @@ VOID PhRenderWindowShadow(
     _In_ PPH_WINDOW_SHADOW_CONTEXT Context
     )
 {
-    PULONG pixels = (PULONG)Context->Bits;
+    PULONG pixels = static_cast<PULONG>(Context->Bits);
     LONG totalWidth = Context->ContentWidth + Context->MarginLeft + Context->MarginRight;
     LONG totalHeight = Context->ContentHeight + Context->MarginTop + Context->MarginBottom;
     LONG innerLeft = Context->MarginLeft;
     LONG innerTop = Context->MarginTop;
     LONG innerRight = Context->MarginLeft + Context->ContentWidth;
     LONG innerBottom = Context->MarginTop + Context->ContentHeight;
-    FLOAT shadowRadius = (FLOAT)Context->Margin;
+    FLOAT shadowRadius = static_cast<FLOAT>(Context->Margin);
     FLOAT radius;
     ULONG background;
     LONG maximumRadius;
@@ -2046,22 +2057,22 @@ VOID PhRenderWindowShadow(
     // Clamp the corner radius for popups smaller than the radius itself.
 
     maximumRadius = std::min(Context->ContentWidth, Context->ContentHeight) / 2;
-    radius = (FLOAT)std::min(Context->Radius, maximumRadius);
+    radius = static_cast<FLOAT>(std::min(Context->Radius, maximumRadius));
 
     // The interior is fully opaque so the color needs no pre-multiplication.
 
     background = 0xff000000 |
-        ((ULONG)GetRValue(Context->BackgroundColor) << 16) |
-        ((ULONG)GetGValue(Context->BackgroundColor) << 8) |
-        ((ULONG)GetBValue(Context->BackgroundColor));
+        (static_cast<ULONG>(GetRValue(Context->BackgroundColor)) << 16) |
+        (static_cast<ULONG>(GetGValue(Context->BackgroundColor)) << 8) |
+        static_cast<ULONG>(GetBValue(Context->BackgroundColor));
 
-    for (LONG y = 0; y < totalHeight; y++)
+    for (LONG y = 0; std::cmp_less(y, totalHeight); y++)
     {
-        for (LONG x = 0; x < totalWidth; x++)
+        for (LONG x = 0; std::cmp_less(x, totalWidth); x++)
         {
             LONG index = y * totalWidth + x;
-            FLOAT pixelX = (FLOAT)x + 0.5f;
-            FLOAT pixelY = (FLOAT)y + 0.5f;
+            FLOAT pixelX = static_cast<FLOAT>(x) + 0.5f;
+            FLOAT pixelY = static_cast<FLOAT>(y) + 0.5f;
             FLOAT deltaX = 0.0f;
             FLOAT deltaY = 0.0f;
             FLOAT distance;
@@ -2113,13 +2124,13 @@ VOID PhRenderWindowShadow(
 
                 if (shadowDistance < shadowRadius)
                 {
-                    // Quadratic falloff for a soft shadow edge. The shadow is
+                    // Power falloff for a soft shadow edge. The shadow is
                     // black so the pre-multiplied color channels stay zero.
 
                     FLOAT factor = 1.0f - (shadowDistance / shadowRadius);
-                    BYTE alpha = (BYTE)(factor * factor * Context->Opacity * 255.0f);
+                    BYTE alpha = static_cast<BYTE>(powf(factor, Context->Falloff) * Context->Opacity * 255.0f);
 
-                    pixels[index] = (ULONG)alpha << 24;
+                    pixels[index] = static_cast<ULONG>(alpha) << 24;
                 }
                 else
                 {
@@ -2137,7 +2148,7 @@ LRESULT CALLBACK PhWindowShadowWndProc(
     _In_ LPARAM lParam
     )
 {
-    if (WindowMessage == WM_NCDESTROY)
+    if (std::cmp_equal(WindowMessage, WM_NCDESTROY))
     {
         PPH_WINDOW_SHADOW_CONTEXT context;
 
@@ -2206,7 +2217,7 @@ BOOLEAN PhCreateWindowShadow(
         return TRUE;
 
     windowAtom = PhWindowShadowInitialization();
-    if (windowAtom == RTL_ATOM_INVALID_ATOM)
+    if (std::cmp_equal(windowAtom, RTL_ATOM_INVALID_ATOM))
         return FALSE;
 
     // Menu popups (#32768) are unowned, so the owner is optional. Never the popup itself. (dmex)
@@ -2231,16 +2242,16 @@ BOOLEAN PhCreateWindowShadow(
     shadowHandle = CreateWindowEx(
         exStyle,
         MAKEINTATOM(windowAtom),
-        NULL,
+        nullptr,
         WS_POPUP,
         0,
         0,
         0,
         0,
         parentHandle,
-        NULL,
+        nullptr,
         static_cast<HINSTANCE>(NtCurrentImageBase()),
-        NULL
+        nullptr
         );
 
     if (!shadowHandle)
@@ -2268,7 +2279,7 @@ VOID PhAddWindowShadowOccluder(
     _In_ LONG Radius
     )
 {
-    if (Occluders->Count < RTL_NUMBER_OF(Occluders->Rect) && !IsRectEmpty(Rect))
+    if (std::cmp_less(Occluders->Count, RTL_NUMBER_OF(Occluders->Rect)) && !IsRectEmpty(Rect))
     {
         Occluders->Rect[Occluders->Count] = *Rect;
         Occluders->Radius[Occluders->Count] = Radius;
@@ -2331,7 +2342,7 @@ VOID PhAddWindowShadowToolbarOccluder(
     {
         ULONG bandCount = (ULONG)SendMessage(rebarHandle, RB_GETBANDCOUNT, 0, 0);
 
-        for (ULONG i = 0; i < bandCount; i++)
+        for (ULONG i = 0; std::cmp_less(i, bandCount); i++)
         {
             REBARBANDINFO bandInfo;
             RECT bandRect;
@@ -2381,6 +2392,44 @@ VOID PhAddWindowShadowButtonOccluder(
 }
 
 /**
+ * Adds the surfaces of the window that opened the menu: its menu bar, the
+ * toolbar menu bar (coolbar) and the button the drop-down was opened from.
+ */
+VOID PhAddWindowShadowOwnerOccluders(
+    _Inout_ PPH_WINDOW_SHADOW_OCCLUDERS Occluders,
+    _In_opt_ HWND OwnerWindowHandle,
+    _In_opt_ HWND FocusWindowHandle
+    )
+{
+    if (OwnerWindowHandle && IsWindowVisible(OwnerWindowHandle))
+    {
+        MENUBARINFO menuBarInfo;
+
+        // The menu bar the drop-down was opened from.
+
+        memset(&menuBarInfo, 0, sizeof(MENUBARINFO));
+        menuBarInfo.cbSize = sizeof(MENUBARINFO);
+
+        if (GetMenuBarInfo(OwnerWindowHandle, OBJID_MENU, 0, &menuBarInfo))
+        {
+            PhAddWindowShadowOccluder(Occluders, &menuBarInfo.rcBar, 0);
+        }
+
+        // The toolbar menu bar (coolbar) the drop-down was opened from.
+
+        PhAddWindowShadowToolbarOccluder(Occluders, OwnerWindowHandle);
+    }
+
+    // The button the drop-down was opened from. TrackPopupMenu is owned by the
+    // dialog rather than the button, so use the button that has focus after the click.
+
+    if (FocusWindowHandle && FocusWindowHandle != OwnerWindowHandle)
+    {
+        PhAddWindowShadowButtonOccluder(Occluders, FocusWindowHandle);
+    }
+}
+
+/**
  * Collects the surfaces the shadow shouldn't be cast onto. The #32768 popups
  * aren't owned by the window or menu that opened them, so the menu owner comes
  * from the thread's menu mode state rather than GW_OWNER. (dmex)
@@ -2399,7 +2448,9 @@ VOID PhQueryWindowShadowOccluders(
     Occluders->WindowHandle = WindowHandle;
     Occluders->MenuRadius = MenuRadius;
 
-    threadId = GetWindowThreadProcessId(WindowHandle, NULL);
+    CLIENT_ID clientId = {};
+    PhGetWindowClientId(WindowHandle, &clientId);
+    threadId = HandleToUlong(clientId.UniqueThread);
 
     memset(&threadInfo, 0, sizeof(GUITHREADINFO));
     threadInfo.cbSize = sizeof(GUITHREADINFO);
@@ -2409,34 +2460,41 @@ VOID PhQueryWindowShadowOccluders(
     else
         ownerHandle = GetWindow(WindowHandle, GW_OWNER);
 
-    if (ownerHandle && IsWindowVisible(ownerHandle))
-    {
-        MENUBARINFO menuBarInfo;
-
-        // The menu bar the drop-down was opened from.
-
-        memset(&menuBarInfo, 0, sizeof(MENUBARINFO));
-        menuBarInfo.cbSize = sizeof(MENUBARINFO);
-
-        if (GetMenuBarInfo(ownerHandle, OBJID_MENU, 0, &menuBarInfo))
-        {
-            PhAddWindowShadowOccluder(Occluders, &menuBarInfo.rcBar, 0);
-        }
-
-        // The toolbar menu bar (coolbar) the drop-down was opened from.
-
-        PhAddWindowShadowToolbarOccluder(Occluders, ownerHandle);
-    }
-
-    // The button the drop-down was opened from. TrackPopupMenu is owned by the
-    // dialog rather than the button, so use the button that has focus after the click.
-
-    if (threadInfo.hwndFocus && threadInfo.hwndFocus != ownerHandle)
-    {
-        PhAddWindowShadowButtonOccluder(Occluders, threadInfo.hwndFocus);
-    }
+    PhAddWindowShadowOwnerOccluders(Occluders, ownerHandle, threadInfo.hwndFocus);
 
     EnumThreadWindows(threadId, PhEnumWindowShadowMenuOccluders, reinterpret_cast<LPARAM>(Occluders));
+}
+
+/**
+ * Retrieves the surfaces of the window that opened a menu (its menu bar, the
+ * toolbar menu bar and rebar band, or the button) so a menu that composites its
+ * own shadow can keep it off them.
+ *
+ * \param OwnerWindowHandle The window the menu was opened from.
+ * \param FocusWindowHandle The window with the keyboard focus, used to find the
+ * button the menu was opened from.
+ * \param Rects An array that receives the screen rectangles of the surfaces.
+ * \param Count The number of elements in the Rects array.
+ * \return The number of rectangles written to the Rects array.
+ */
+ULONG PhGetWindowShadowOwnerOccluders(
+    _In_opt_ HWND OwnerWindowHandle,
+    _In_opt_ HWND FocusWindowHandle,
+    _Out_writes_to_(Count, return) PRECT Rects,
+    _In_ ULONG Count
+    )
+{
+    PH_WINDOW_SHADOW_OCCLUDERS occluders;
+    ULONG count;
+
+    memset(&occluders, 0, sizeof(PH_WINDOW_SHADOW_OCCLUDERS));
+
+    PhAddWindowShadowOwnerOccluders(&occluders, OwnerWindowHandle, FocusWindowHandle);
+
+    count = std::min(occluders.Count, Count);
+    memcpy(Rects, occluders.Rect, count * sizeof(RECT));
+
+    return count;
 }
 
 /**
@@ -2465,6 +2523,7 @@ VOID PhUpdateWindowShadow(
     LONG marginBottom;
     LONG margin;
     FLOAT opacity;
+    FLOAT falloff;
     PH_WINDOW_SHADOW_OCCLUDERS occluders;
     RECT excludeRect[PH_WINDOW_SHADOW_MAX_OCCLUDERS];
     LONG excludeRadius[PH_WINDOW_SHADOW_MAX_OCCLUDERS];
@@ -2487,7 +2546,7 @@ VOID PhUpdateWindowShadow(
     contentWidth = windowRect.right - windowRect.left;
     contentHeight = windowRect.bottom - windowRect.top;
 
-    if (contentWidth <= 0 || contentHeight <= 0)
+    if (std::cmp_less_equal(contentWidth, 0) || std::cmp_less_equal(contentHeight, 0))
     {
         ShowWindow(shadowHandle, SW_HIDE);
         return;
@@ -2497,10 +2556,11 @@ VOID PhUpdateWindowShadow(
     backgroundColor = PhEnableThemeSupport ? PhThemeWindowBackgroundColor : GetSysColor(COLOR_MENU);
     margin = PhScaleToDisplay(PhEnableThemeSupport ? PH_WINDOW_SHADOW_DARK_MARGIN : PH_WINDOW_SHADOW_MARGIN, windowDpi);
     opacity = PhEnableThemeSupport ? PH_WINDOW_SHADOW_DARK_OPACITY : PH_WINDOW_SHADOW_OPACITY;
+    falloff = PhEnableThemeSupport ? PH_WINDOW_SHADOW_DARK_FALLOFF : PH_WINDOW_SHADOW_FALLOFF;
 
     PhQueryWindowShadowOccluders(
         WindowHandle,
-        WindowsVersion >= WINDOWS_11 ? PhScaleToDisplay(PH_WINDOW_SHADOW_RADIUS, windowDpi) : 0,
+        std::cmp_greater_equal(WindowsVersion, WINDOWS_11) ? PhScaleToDisplay(PH_WINDOW_SHADOW_RADIUS, windowDpi) : 0,
         &occluders
         );
 
@@ -2517,14 +2577,14 @@ VOID PhUpdateWindowShadow(
     shadowRect.right = windowRect.right + marginRight;
     shadowRect.bottom = windowRect.bottom + marginBottom;
 
-    for (ULONG i = 0; i < RTL_NUMBER_OF(excludeRect); i++)
+    for (ULONG i = 0; std::cmp_less(i, RTL_NUMBER_OF(excludeRect)); i++)
     {
         RECT intersect;
 
         // Keep the whole occluder rect (not just the intersection) so its
         // rounded corners are tested against the real corner positions.
 
-        if (i < occluders.Count && PhIntersectRect(&intersect, &shadowRect, &occluders.Rect[i]))
+        if (std::cmp_less(i, occluders.Count) && PhIntersectRect(&intersect, &shadowRect, &occluders.Rect[i]))
         {
             excludeRect[i] = occluders.Rect[i];
             excludeRadius[i] = occluders.Radius[i];
@@ -2532,21 +2592,22 @@ VOID PhUpdateWindowShadow(
         }
         else
         {
-            SetRectEmpty(&excludeRect[i]);
+            PhSetRectEmpty(&excludeRect[i]);
             excludeRadius[i] = 0;
         }
     }
 
     if (
-        context->ContentWidth != contentWidth ||
-        context->ContentHeight != contentHeight ||
-        context->WindowDpi != windowDpi ||
-        context->Margin != margin ||
+        std::cmp_not_equal(context->ContentWidth, contentWidth) ||
+        std::cmp_not_equal(context->ContentHeight, contentHeight) ||
+        std::cmp_not_equal(context->WindowDpi, windowDpi) ||
+        std::cmp_not_equal(context->Margin, margin) ||
         context->Opacity != opacity ||
-        context->BackgroundColor != backgroundColor ||
+        context->Falloff != falloff ||
+        std::cmp_not_equal(context->BackgroundColor, backgroundColor) ||
         context->Sides != Sides ||
-        memcmp(context->ExcludeRect, excludeRect, sizeof(excludeRect)) != 0 ||
-        memcmp(context->ExcludeRadius, excludeRadius, sizeof(excludeRadius)) != 0
+        std::cmp_not_equal(memcmp(context->ExcludeRect, excludeRect, sizeof(excludeRect)), 0) ||
+        std::cmp_not_equal(memcmp(context->ExcludeRadius, excludeRadius, sizeof(excludeRadius)), 0)
         )
     {
         context->ContentWidth = contentWidth;
@@ -2558,6 +2619,7 @@ VOID PhUpdateWindowShadow(
         memcpy(context->ExcludeRadius, excludeRadius, sizeof(excludeRadius));
         context->Margin = margin;
         context->Opacity = opacity;
+        context->Falloff = falloff;
         context->Radius = PhScaleToDisplay(PH_WINDOW_SHADOW_RADIUS, windowDpi);
         context->MarginLeft = marginLeft;
         context->MarginTop = marginTop;
@@ -2617,6 +2679,7 @@ VOID PhUpdateWindowShadow(
             windowSize.cy,
             SWP_NOACTIVATE | SWP_NOREDRAW  | SWP_SHOWWINDOW
             );
+        PhUpdateWindow(shadowHandle);
     }
 }
 

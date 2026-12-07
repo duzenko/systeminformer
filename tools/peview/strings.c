@@ -273,7 +273,7 @@ BOOLEAN NTAPI PvpStringSearchCallback(
 
     PhReleaseQueuedLockExclusive(&Context->SearchResultsLock);
 
-    return !!Context->StopSearch;
+    return !!ReadBooleanAcquire(&Context->StopSearch);
 }
 
 static int __cdecl PvpStringsRegionSkipCompare(
@@ -733,7 +733,7 @@ BOOLEAN NTAPI PvpStringsTreeNewCallback(
             {
             case 'C':
                 {
-                    if (GetKeyState(VK_CONTROL) < 0)
+                    if (PhGetKeyState(VK_CONTROL))
                     {
                         PPH_STRING text;
 
@@ -781,14 +781,14 @@ VOID PvpDeleteStringsTree(
     _In_ PPV_STRINGS_CONTEXT Context
     )
 {
-    Context->StopSearch = TRUE;
+    WriteBooleanRelease(&Context->StopSearch, TRUE);
     if (Context->SearchThreadHandle)
     {
         NtWaitForSingleObject(Context->SearchThreadHandle, FALSE, NULL);
         NtClose(Context->SearchThreadHandle);
         Context->SearchThreadHandle = NULL;
     }
-    Context->StopSearch = FALSE;
+    WriteBooleanRelease(&Context->StopSearch, FALSE);
 
     PvpAddPendingStringsNodes(Context);
 
@@ -1160,7 +1160,7 @@ INT_PTR CALLBACK PvStringsDlgProc(
                     PPH_EMENU_ITEM skipStringsWithSymbols;
                     PPH_EMENU_ITEM refresh;
 
-                    GetWindowRect(GetDlgItem(hwndDlg, IDC_SETTINGS), &rect);
+                    PhGetWindowRect(GetDlgItem(hwndDlg, IDC_SETTINGS), &rect);
 
                     ansi = PhCreateEMenuItem(0, 1, L"ANSI", NULL, NULL);
                     utf8 = PhCreateEMenuItem(0, 2, L"UTF-8", NULL, NULL);
@@ -1298,7 +1298,7 @@ INT_PTR CALLBACK PvStringsDlgProc(
         break;
     case WM_KEYDOWN:
         {
-            if (LOWORD(wParam) == 'K' && GetKeyState(VK_CONTROL) < 0)
+            if (LOWORD(wParam) == 'K' && PhGetKeyState(VK_CONTROL))
             {
                 SetFocus(context->SearchHandle);
                 return TRUE;

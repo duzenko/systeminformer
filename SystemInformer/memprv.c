@@ -546,13 +546,13 @@ VOID PhpUpdateHeapRegions(
         numberOfHeaps = ((PRTL_PROCESS_HEAPS_V1)debugBuffer->Heaps)->NumberOfHeaps;
     }
 
-    if ((SIZE_T)numberOfHeaps > (SIZE_MAX - sizeof(PH_PROCESS_DEBUG_HEAP_INFORMATION)) / sizeof(PH_PROCESS_DEBUG_HEAP_ENTRY))
+    if (!NT_SUCCESS(RtlSizeTMult(numberOfHeaps, sizeof(PH_PROCESS_DEBUG_HEAP_ENTRY), &heapDebugInfoLength)) ||
+        !NT_SUCCESS(RtlSizeTAdd(heapDebugInfoLength, sizeof(PH_PROCESS_DEBUG_HEAP_INFORMATION), &heapDebugInfoLength)))
     {
         RtlDestroyQueryDebugBuffer(debugBuffer);
         return;
     }
 
-    heapDebugInfoLength = sizeof(PH_PROCESS_DEBUG_HEAP_INFORMATION) + (SIZE_T)numberOfHeaps * sizeof(PH_PROCESS_DEBUG_HEAP_ENTRY);
     heapDebugInfo = PhAllocateZero(heapDebugInfoLength);
 
     if (!heapDebugInfo)
@@ -940,7 +940,7 @@ NTSTATUS PhpUpdateMemoryRegionTypes(
                 &numberOfHeaps,
                 sizeof(ULONG),
                 NULL
-                )) && numberOfHeaps < MAX_HEAPS)
+                )) && numberOfHeaps > 0 && numberOfHeaps < MAX_HEAPS) // match the native path
             {
                 processHeaps32 = PhAllocate(numberOfHeaps * sizeof(ULONG));
 

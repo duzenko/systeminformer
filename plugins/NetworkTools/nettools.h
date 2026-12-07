@@ -145,15 +145,17 @@ VOID ShowPingWindow(
 
 VOID ShowPingWindowFromAddress(
     _In_ HWND ParentWindowHandle,
-    _In_ PH_IP_ENDPOINT RemoteEndpoint
+    _In_ PPH_IP_ENDPOINT RemoteEndpoint
     );
 
 // whois.c
 
-typedef VOID (NTAPI* PNETWORKTOOLS_WHOIS_PROGRESS)(
+typedef _Function_class_(NETWORKTOOLS_WHOIS_PROGRESS)
+VOID NTAPI NETWORKTOOLS_WHOIS_PROGRESS(
     _In_ PCWSTR Message,
     _In_opt_ PVOID Context
     );
+typedef NETWORKTOOLS_WHOIS_PROGRESS* PNETWORKTOOLS_WHOIS_PROGRESS;
 
 _Success_(return)
 BOOLEAN NetworkToolsQueryWhois(
@@ -194,7 +196,7 @@ VOID ShowWhoisWindow(
 
 VOID ShowWhoisWindowFromAddress(
     _In_ HWND ParentWindowHandle,
-    _In_ PH_IP_ENDPOINT RemoteEndpoint
+    _In_ PPH_IP_ENDPOINT RemoteEndpoint
     );
 
 _Success_(return)
@@ -212,9 +214,9 @@ BOOLEAN WhoisExtractReferralServer(
 
 _Success_(return)
 BOOLEAN WhoisQueryServer(
-    _In_ PWSTR WhoisServerAddress,
+    _In_ PCWSTR WhoisServerAddress,
     _In_ USHORT WhoisServerPort,
-    _In_ PWSTR WhoisQueryAddress,
+    _In_ PCWSTR WhoisQueryAddress,
     _In_ BOOLEAN Ipv6Support,
     _Out_ PPH_STRING* WhoisQueryResponse
     );
@@ -266,7 +268,7 @@ VOID ShowTracertWindow(
 
 VOID ShowTracertWindowFromAddress(
     _In_ HWND ParentWindowHandle,
-    _In_ PH_IP_ENDPOINT RemoteEndpoint
+    _In_ PPH_IP_ENDPOINT RemoteEndpoint
     );
 
 BOOLEAN TracertInitializeCountryImageList(
@@ -298,7 +300,8 @@ typedef struct _NETWORK_EXTENSION
             BOOLEAN LocalValid : 1;
             BOOLEAN RemoteValid : 1;
             BOOLEAN StatsEnabled : 1;
-            BOOLEAN Spare : 4;
+            BOOLEAN NodePresent : 1;
+            BOOLEAN Spare : 3;
         };
     };
 
@@ -356,8 +359,16 @@ VOID FreeGeoLiteDb(
     );
 
 _Success_(return)
+BOOLEAN LookupCountryCodeEx(
+    _In_ PPH_IP_ADDRESS RemoteAddress,
+    _Out_opt_ PULONG CountryNameId,
+    _Out_opt_ PPH_STRING *CountryName,
+    _Out_opt_ PLONG CountryIconIndex
+    );
+
+_Success_(return)
 BOOLEAN LookupCountryCode(
-    _In_ PH_IP_ADDRESS RemoteAddress,
+    _In_ PPH_IP_ADDRESS RemoteAddress,
     _Out_ ULONG *CountryNameId,
     _Out_ PPH_STRING *CountryName
     );
@@ -371,7 +382,7 @@ BOOLEAN LookupSockInAddr4CountryCode(
 
 _Success_(return)
 BOOLEAN LookupSockInAddr6CountryCode(
-    _In_ IN6_ADDR RemoteAddress,
+    _In_ PIN6_ADDR RemoteAddress,
     _Out_ ULONG *CountryNameId,
     _Out_ PPH_STRING *CountryName
     );
@@ -382,8 +393,8 @@ LONG LookupCountryIcon(
 
 VOID DrawCountryIcon(
     _In_ HDC hdc,
-    _In_ RECT rect,
-    _In_ INT Index
+    _In_ PRECT rect,
+    _In_ LONG Index
     );
 
 VOID NetworkToolsGeoDbFlushCache(

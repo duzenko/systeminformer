@@ -76,9 +76,9 @@ typedef struct _PVP_CLR_FLAG_ENTRY
     PCWSTR Name;
 } PVP_CLR_FLAG_ENTRY, *PPVP_CLR_FLAG_ENTRY;
 
-#define PVP_CLR_BIT(Flag) { Flag, Flag, TEXT(#Flag) + 2 }
-#define PVP_CLR_ENUM(Mask, Flag) { Mask, Flag, TEXT(#Flag) + 2 }
-#define PVP_CLR_ENUM_EX(Mask, Flag, PrefixLength) { Mask, Flag, TEXT(#Flag) + (PrefixLength) }
+#define PVP_CLR_BIT(Flag) { Flag, Flag, &TEXT(#Flag)[2] }
+#define PVP_CLR_ENUM(Mask, Flag) { Mask, Flag, &TEXT(#Flag)[2] }
+#define PVP_CLR_ENUM_EX(Mask, Flag, PrefixLength) { Mask, Flag, &TEXT(#Flag)[PrefixLength] }
 
 // TypeDef.Flags (CorTypeAttr)
 static const PVP_CLR_FLAG_ENTRY PvClrTypeAttributes[] =
@@ -904,7 +904,7 @@ INT_PTR CALLBACK PvPeClrTablePreviewDlgProc(
             SetBkMode((HDC)wParam, TRANSPARENT);
             SetTextColor((HDC)wParam, RGB(0, 0, 0));
             SetDCBrushColor((HDC)wParam, RGB(255, 255, 255));
-            return (INT_PTR)PhGetStockBrush(DC_BRUSH);
+            return (INT_PTR)PhStockDcBrush;
         }
         break;
     }
@@ -1044,7 +1044,7 @@ BOOLEAN NTAPI PvClrEnumTableCallback(
 
     if (Rows && RowCount > 0 && NT_SUCCESS(PhInitializeHash(&hashContext, hashAlgorithm)))
     {
-        PhUpdateHash(&hashContext, Rows, (ULONG64)RowCount * RowSize);
+        PhUpdateHash(&hashContext, Rows, (SIZE_T)RowCount * RowSize);
 
         hashResultSize = sizeof(hashResult);
 
@@ -1216,7 +1216,7 @@ INT_PTR CALLBACK PvPeClrTablesDlgProc(
             SetBkMode((HDC)wParam, TRANSPARENT);
             SetTextColor((HDC)wParam, RGB(0, 0, 0));
             SetDCBrushColor((HDC)wParam, RGB(255, 255, 255));
-            return (INT_PTR)PhGetStockBrush(DC_BRUSH);
+            return (INT_PTR)PhStockDcBrush;
         }
         break;
     }

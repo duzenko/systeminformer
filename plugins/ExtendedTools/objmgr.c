@@ -101,7 +101,7 @@ typedef struct _ET_OBJECT_CONTEXT
     HIMAGELIST ListImageList;
 
     PPH_STRING CurrentPath;
-    volatile PPH_LIST CurrentDirectoryList;
+    PPH_LIST CurrentDirectoryList;
     BOOLEAN DisableSelChanged;
 
     struct _RESOLVER_THREAD_CONTEXT* ResolverThreadContext;
@@ -120,7 +120,7 @@ typedef struct _ET_OBJECT_ENTRY
     PPH_STRING Name;
     PPH_STRING TypeName;
 
-    INT ItemIndex;
+    LONG ItemIndex;
     PPH_STRING Target;
     BOOLEAN TargetIsResolving;
     BOOLEAN TargetIsInfoOnly;
@@ -1012,7 +1012,7 @@ NTSTATUS EtpTargetResolverWorkThreadStart(
                             objectHandle,
                             KphAlpcCommunicationInformation,
                             &connectionInfo,
-                            sizeof(connectionInfo),
+                            sizeof(KPH_ALPC_COMMUNICATION_INFORMATION),
                             NULL
                             )))
                         {
@@ -1163,7 +1163,7 @@ NTSTATUS EtpTargetResolverWorkThreadStart(
                                     objectHandle,
                                     KphObjectSectionBasicInformation,
                                     &basicInfo,
-                                    sizeof(basicInfo),
+                                    sizeof(SECTION_BASIC_INFORMATION),
                                     NULL
                                     );
                             }
@@ -1426,7 +1426,7 @@ VOID EtpObjectManagerDrainResolvedEntries(
 
         if (UpdateListView)
         {
-            INT index = PhFindListViewItemByParam(Context->ListViewHandle, INT_ERROR, resolvedEntry->Entry);
+            LONG index = PhFindListViewItemByParam(Context->ListViewHandle, INT_ERROR, resolvedEntry->Entry);
             if (index != INT_ERROR)
                 ListView_RedrawItems(Context->ListViewHandle, index, index);
         }
@@ -1565,7 +1565,7 @@ VOID EtObjectManagerFreeListViewItems(
         PhDereferenceObject(Context->CurrentDirectoryList->Items[i]);
     }
 
-    //INT index = INT_ERROR;
+    //LONG index = INT_ERROR;
     //while ((index = PhFindListViewItemByFlags(
     //    Context->ListViewHandle,
     //    index,
@@ -2177,7 +2177,7 @@ NTSTATUS EtObjectManagerHandleCloseCallback(
     return STATUS_SUCCESS;
 }
 
-INT NTAPI WinObjNameCompareFunction(
+LONG NTAPI WinObjNameCompareFunction(
     _In_ PVOID Item1,
     _In_ PVOID Item2,
     _In_opt_ PVOID Context
@@ -2189,7 +2189,7 @@ INT NTAPI WinObjNameCompareFunction(
     return PhCompareStringWithNull(item1->Name, item2->Name, TRUE);
 }
 
-INT NTAPI WinObjTypeCompareFunction(
+LONG NTAPI WinObjTypeCompareFunction(
     _In_ PVOID Item1,
     _In_ PVOID Item2,
     _In_opt_ PVOID Context
@@ -2201,7 +2201,7 @@ INT NTAPI WinObjTypeCompareFunction(
     return PhCompareStringWithNull(item1->TypeName, item2->TypeName, TRUE);
 }
 
-INT NTAPI WinObjTargetCompareFunction(
+LONG NTAPI WinObjTargetCompareFunction(
     _In_ PVOID Item1,
     _In_ PVOID Item2,
     _In_opt_ PVOID Context
@@ -2216,7 +2216,7 @@ INT NTAPI WinObjTargetCompareFunction(
         return PhCompareStringWithNull(item1->Target, item2->Target, TRUE);
 }
 
-INT NTAPI WinObjTriStateCompareFunction(
+LONG NTAPI WinObjTriStateCompareFunction(
     _In_ PVOID Item1,
     _In_ PVOID Item2,
     _In_opt_ PVOID Context
@@ -2229,7 +2229,7 @@ INT NTAPI WinObjTriStateCompareFunction(
     return PhFindItemList(context->CurrentDirectoryList, Item1) - PhFindItemList(context->CurrentDirectoryList, Item2);
 }
 
-INT NTAPI WinObjObjectCompareFunction(
+LONG NTAPI WinObjObjectCompareFunction(
     _In_ PVOID Item1,
     _In_ PVOID Item2,
     _In_opt_ PVOID Context
@@ -2263,7 +2263,7 @@ NTSTATUS EtObjectManagerGetHandleInfoEx(
                 ObjectHandle,
                 KphObjectAttributesInformation,
                 &extendedInfo,
-                sizeof(extendedInfo),
+                sizeof(KPH_OBJECT_ATTRIBUTES_INFORMATION),
                 NULL
                 )))
             {
@@ -2484,7 +2484,7 @@ BOOLEAN EtListViewFindAndSelectItem(
     findinfo.psz = PH_AUTO_T(PH_STRING, PhCreateString2(Name))->Buffer;
     findinfo.flags = LVFI_STRING;
 
-    INT item = ListView_FindItem(Context->ListViewHandle, INT_ERROR, &findinfo);
+    LONG item = ListView_FindItem(Context->ListViewHandle, INT_ERROR, &findinfo);
 
     // Navigate to target object
     if (item != INT_ERROR)
@@ -2799,7 +2799,7 @@ VOID NTAPI EtpObjectManagerSortAndSelectOld(
         findinfo.psz = OldSelection->Buffer;
         findinfo.flags = LVFI_STRING;
 
-        INT item = ListView_FindItem(Context->ListViewHandle, INT_ERROR, &findinfo);
+        LONG item = ListView_FindItem(Context->ListViewHandle, INT_ERROR, &findinfo);
 
         if (item != INT_ERROR)
         {
@@ -2970,6 +2970,46 @@ VOID EtpSaveComboBoxHistoryToSettings(
     PhDeleteStringBuilder(&savedChoices);
 }
 
+VOID EtpObjectManagerGetStatusBarRect(
+    _In_ HWND WindowHandle,
+    _Out_ PRECT StatusBarRect
+    )
+{
+    RECT clientRect;
+    TEXTMETRIC textMetrics;
+    HFONT oldFont;
+    LONG dpiValue;
+    LONG height;
+    HDC hdc;
+
+    if (!PhGetClientRect(WindowHandle, &clientRect))
+    {
+        PhSetRectEmpty(&clientRect);
+    }
+
+    dpiValue = PhGetWindowDpi(WindowHandle);
+    height = PhScaleToDisplay(16, dpiValue);
+
+    // The status bar height follows the dialog font plus its border padding.
+    if (hdc = GetDC(WindowHandle))
+    {
+        oldFont = SelectFont(hdc, GetWindowFont(WindowHandle));
+
+        if (GetTextMetrics(hdc, &textMetrics))
+            height = textMetrics.tmHeight;
+
+        SelectFont(hdc, oldFont);
+        PhReleaseDC(WindowHandle, hdc);
+    }
+
+    height += PhScaleToDisplay(6, dpiValue);
+
+    StatusBarRect->left = clientRect.left;
+    StatusBarRect->top = clientRect.bottom - height;
+    StatusBarRect->right = clientRect.right;
+    StatusBarRect->bottom = clientRect.bottom;
+}
+
 INT_PTR CALLBACK WinObjDlgProc(
     _In_ HWND hwndDlg,
     _In_ UINT uMsg,
@@ -3019,6 +3059,7 @@ INT_PTR CALLBACK WinObjDlgProc(
     case WM_INITDIALOG:
         {
             COMBOBOXINFO info = { sizeof(COMBOBOXINFO) };
+            RECT statusBarRect;
 
             context->WindowHandle = hwndDlg;
             context->ParentWindowHandle = (HWND)lParam;
@@ -3090,14 +3131,16 @@ INT_PTR CALLBACK WinObjDlgProc(
                 context
                 );
 
+            EtpObjectManagerGetStatusBarRect(hwndDlg, &statusBarRect);
+
             context->StatusBarHandle = CreateWindow(
                 STATUSCLASSNAME,
                 NULL,
                 WS_VISIBLE | WS_CHILD | CCS_BOTTOM | SBARS_SIZEGRIP, // SBARS_TOOLTIPS
-                0,
-                0,
-                0,
-                0,
+                statusBarRect.left,
+                statusBarRect.top,
+                statusBarRect.right - statusBarRect.left,
+                statusBarRect.bottom - statusBarRect.top,
                 hwndDlg,
                 NULL,
                 NULL,
@@ -3215,7 +3258,7 @@ INT_PTR CALLBACK WinObjDlgProc(
                     {
                         ExtendedListView_SortItems(context->ListViewHandle);
 
-                        INT index = ListView_GetNextItem(context->ListViewHandle, INT_ERROR, LVNI_SELECTED);
+                        LONG index = ListView_GetNextItem(context->ListViewHandle, INT_ERROR, LVNI_SELECTED);
                         if (index != INT_ERROR)
                             ListView_EnsureVisible(context->ListViewHandle, index, TRUE);
                     }
@@ -3229,6 +3272,7 @@ INT_PTR CALLBACK WinObjDlgProc(
                 ShowWindow(hwndDlg, SW_RESTORE);
             else
                 ShowWindow(hwndDlg, SW_SHOW);
+            PhUpdateWindow(hwndDlg);
 
             SetForegroundWindow(hwndDlg);
         }
@@ -3354,11 +3398,11 @@ INT_PTR CALLBACK WinObjDlgProc(
                     if (header->hwndFrom == context->ListViewHandle &&
                         (entry = PhGetSelectedListViewItemParam(context->ListViewHandle)))
                     {
-                        if (GetKeyState(VK_CONTROL) < 0)
+                        if (PhGetKeyState(VK_CONTROL))
                         {
                             EtpObjectManagerOpenSecurity(entry);
                         }
-                        else if (entry->EtObjectType == EtObjectSymLink && !(GetKeyState(VK_SHIFT) < 0))
+                        else if (entry->EtObjectType == EtObjectSymLink && !(PhGetKeyState(VK_SHIFT)))
                         {
                             if (!PhIsNullOrEmptyString(entry->Target))
                                 EtpObjectManagerOpenTarget(context, entry->TargetDrvLow ? entry->TargetDrvLow : entry->Target); // HACK
@@ -3384,12 +3428,12 @@ INT_PTR CALLBACK WinObjDlgProc(
                         {
                             if (keyDown->wVKey == 'C')
                             {
-                                if (GetKeyState(VK_MENU) < 0)
+                                if (PhGetKeyState(VK_MENU))
                                 {
                                     PhSetClipboardString(hwndDlg, &PH_AUTO_T(PH_STRING, EtGetObjectFullPath(listviewItems[0]->BaseDirectory, listviewItems[0]->Name))->sr);
                                     break;
                                 }
-                                else if (GetKeyState(VK_SHIFT) < 0)
+                                else if (PhGetKeyState(VK_SHIFT))
                                 {
                                     EtpObjectManagerCopyObjectAddress(listviewItems[0]);
                                     break;
@@ -3419,9 +3463,9 @@ INT_PTR CALLBACK WinObjDlgProc(
 
                             if (keyDown->wVKey == 'C')
                             {
-                                if (GetKeyState(VK_SHIFT) < 0)
+                                if (PhGetKeyState(VK_SHIFT))
                                     EtpObjectManagerCopyObjectAddress(&entry);
-                                else if (GetKeyState(VK_MENU) < 0)
+                                else if (PhGetKeyState(VK_MENU))
                                     PhSetClipboardString(hwndDlg, &context->CurrentPath->sr);
                                 else
                                     PhSetClipboardString(hwndDlg, &directory->sr);
@@ -3791,7 +3835,7 @@ INT_PTR CALLBACK WinObjDlgProc(
         switch (LOWORD(wParam))
         {
             case 'K':
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                 {
                     SetFocus(context->SearchBoxHandle);
                     return TRUE;
@@ -3812,11 +3856,11 @@ INT_PTR CALLBACK WinObjDlgProc(
                     PhGetSelectedListViewItemParams(context->ListViewHandle, &listviewItems, &numberOfItems);
                     if (numberOfItems == 1)
                     {
-                        if (listviewItems[0]->EtObjectType == EtObjectSymLink && GetKeyState(VK_SHIFT) < 0)
+                        if (listviewItems[0]->EtObjectType == EtObjectSymLink && PhGetKeyState(VK_SHIFT))
                         {
                             EtpObjectManagerShowObjectProperties(listviewItems[0], FALSE);
                         }
-                        else if (GetKeyState(VK_CONTROL) < 0)
+                        else if (PhGetKeyState(VK_CONTROL))
                         {
                             EtpObjectManagerOpenSecurity(listviewItems[0]);
                         }
@@ -3842,7 +3886,7 @@ INT_PTR CALLBACK WinObjDlgProc(
                 {
                     PPH_STRING directory;
 
-                    if (GetKeyState(VK_SHIFT) < 0)
+                    if (PhGetKeyState(VK_SHIFT))
                     {
                         if (PhGetTreeViewItemParam(context->TreeViewHandle, context->SelectedTreeItem, &directory, NULL))
                         {
@@ -3851,7 +3895,7 @@ INT_PTR CALLBACK WinObjDlgProc(
                             return TRUE;
                         }
                     }
-                    else if (GetKeyState(VK_CONTROL) < 0)
+                    else if (PhGetKeyState(VK_CONTROL))
                     {
                         if (PhGetTreeViewItemParam(context->TreeViewHandle, context->SelectedTreeItem, &directory, NULL))
                         {
@@ -3870,7 +3914,7 @@ INT_PTR CALLBACK WinObjDlgProc(
                     if (!PhIsNullOrEmptyString(newTarget) &&
                         EtpObjectManagerOpenTarget(context, newTarget))
                     {
-                        for (INT i = 0; i < ComboBox_GetCount(context->PathControlHandle); i++)
+                        for (LONG i = 0; i < ComboBox_GetCount(context->PathControlHandle); i++)
                         {
                             comboEntry = PH_AUTO(PhGetComboBoxString(context->PathControlHandle, i));
                             if (PhEqualString(newTarget, comboEntry, TRUE))

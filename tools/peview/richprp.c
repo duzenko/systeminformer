@@ -446,7 +446,7 @@ NTSTATUS PvpPeGetProdIdHash(
 
     if (NT_SUCCESS(status = PhInitializeHash(&hashContext, Sha256HashAlgorithm)))
     {
-        if (NT_SUCCESS(status = PhUpdateHash(&hashContext, bytes->Buffer, (ULONG)bytes->Length)))
+        if (NT_SUCCESS(status = PhUpdateHash(&hashContext, bytes->Buffer, bytes->Length)))
         {
             status = PhFinalHashString(&hashContext, HashString);
         }
@@ -822,7 +822,7 @@ INT_PTR CALLBACK PvpPeProdIdDlgProc(
             SetBkMode((HDC)wParam, TRANSPARENT);
             SetTextColor((HDC)wParam, RGB(0, 0, 0));
             SetDCBrushColor((HDC)wParam, RGB(255, 255, 255));
-            return (INT_PTR)PhGetStockBrush(DC_BRUSH);
+            return (INT_PTR)PhStockDcBrush;
         }
         break;
     }

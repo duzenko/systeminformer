@@ -14,7 +14,8 @@
 #define _PH_PHGUI_H
 
 #include <commctrl.h>
-#include <guisupview.h>
+
+typedef interface IListView IListView;
 
 EXTERN_C_START
 
@@ -957,12 +958,12 @@ PhPtInRect(
 }
 
 /**
- * Retrieves a nonempty window rectangle in screen coordinates.
+ * Retrieves a window rectangle in screen coordinates.
  *
  * \param WindowHandle The window.
  * \param WindowRect Receives the window rectangle.
- * \return TRUE if retrieval succeeds and the rectangle is nonempty; otherwise FALSE.
- * \remarks WindowRect may be modified on failure, including when an empty rectangle is rejected.
+ * \return TRUE if retrieval succeeds; otherwise FALSE.
+ * \remarks Asserts if the retrieved rectangle is empty.
  */
 _Success_(return)
 FORCEINLINE
@@ -973,26 +974,20 @@ PhGetWindowRect(
     _Out_ PRECT WindowRect
     )
 {
-    // Note: GetWindowRect can return success with either invalid (0,0) or empty rects (40,40) and in some cases
-    // this results in unwanted clipping, performance issues with the CreateCompatibleBitmap double buffering and
-    // issues with MonitorFromRect layout and DPI queries, so ignore the return status and check the rect (dmex)
-
     if (!GetWindowRect(WindowHandle, WindowRect))
         return FALSE;
 
-    if (PhRectEmpty(WindowRect))
-        return FALSE;
 
     return TRUE;
 }
 
 /**
- * Retrieves a client rectangle with nonzero right and bottom coordinates.
+ * Retrieves a client rectangle.
  *
  * \param WindowHandle The window.
  * \param ClientRect Receives the rectangle in client coordinates.
- * \return TRUE if retrieval succeeds and both right and bottom are nonzero; otherwise FALSE.
- * \remarks ClientRect may be modified on failure, including when a zero dimension is rejected.
+ * \return TRUE if retrieval succeeds; otherwise FALSE.
+ * \remarks A window can have an empty client area during creation or layout.
  */
 _Success_(return)
 FORCEINLINE
@@ -1003,13 +998,7 @@ PhGetClientRect(
     _Out_ PRECT ClientRect
     )
 {
-    if (!GetClientRect(WindowHandle, ClientRect))
-        return FALSE;
-
-    if (!(ClientRect->right && ClientRect->bottom))
-        return FALSE;
-
-    return TRUE;
+    return !!GetClientRect(WindowHandle, ClientRect);
 }
 
 /**
@@ -1177,9 +1166,9 @@ PhClientToScreenRect(
     _Inout_ PRECT Rect
     )
 {
-    //if (!ClientToScreen(WindowHandle, (PPOINT)Rect))
+    //if (!ClientToScreen(MenuWindow, (PPOINT)Rect))
     //    return FALSE;
-    //if (!ClientToScreen(WindowHandle, ((PPOINT)Rect) + 1))
+    //if (!ClientToScreen(MenuWindow, ((PPOINT)Rect) + 1))
     //    return FALSE;
 
     if (MapWindowRect(WindowHandle, HWND_DESKTOP, Rect) == 0)
@@ -1209,9 +1198,9 @@ PhScreenToClientRect(
 
     return TRUE;
 
-    //if (!ScreenToClient(WindowHandle, (PPOINT)Rect))
+    //if (!ScreenToClient(MenuWindow, (PPOINT)Rect))
     //    return FALSE;
-    //if (!ScreenToClient(WindowHandle, ((PPOINT)Rect) + 1))
+    //if (!ScreenToClient(MenuWindow, ((PPOINT)Rect) + 1))
     //    return FALSE;
     //return TRUE;
 }
@@ -1636,6 +1625,7 @@ FORCEINLINE VOID PhBringWindowToTop(
         0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE
         );
+    UpdateWindow(WindowHandle);
 }
 
 #define IDC_DIVIDER MAKEINTRESOURCE(106) // comctl32.dll
@@ -2031,7 +2021,7 @@ PhLogWindowMessage(
     _In_ LPARAM lParam
     );
 #else
-#define PhLogWindowMessage(Tag, WindowHandle, Message, wParam, lParam) ((void)0)
+#define PhLogWindowMessage(Tag, MenuWindow, Message, wParam, lParam) ((void)0)
 #endif
 
 PHLIBAPI
@@ -2102,30 +2092,12 @@ PhGetSelectedListViewItemParams(
     _Out_ PULONG NumberOfItems
     );
 
-/**
- * Queries a list-view control for its IListView interface.
- *
- * \param ListViewHandle The list-view control.
- * \return The interface, or NULL if unavailable. Release a returned interface when finished.
- */
-FORCEINLINE
+PHLIBAPI
 IListView*
 NTAPI
 PhGetListViewInterface(
     _In_ HWND ListViewHandle
-    )
-{
-    IListView* listviewInterface = NULL;
-
-    SendMessage(
-        ListViewHandle,
-        LVM_QUERYINTERFACE,
-        (WPARAM)&IID_IListView,
-        (LPARAM)&listviewInterface
-        );
-
-    return listviewInterface;
-}
+    );
 
 #define PhDestroyListViewInterface(ListViewClass) \
     if (ListViewClass) IListView_Release((struct IListView*)(ListViewClass));
@@ -2821,7 +2793,13 @@ PhSetWindowAlwaysOnTop(
     _In_ BOOLEAN AlwaysOnTop
     );
 
-_Success_(return)
+PHLIBAPI
+BOOLEAN
+NTAPI
+PhIsWindowOverlapped(
+    _In_ HWND WindowHandle
+    );
+
 PHLIBAPI
 NTSTATUS
 NTAPI
@@ -2999,6 +2977,20 @@ HFONT NTAPI PH_EXTLV_GET_ITEM_FONT(
     );
 typedef PH_EXTLV_GET_ITEM_FONT* PPH_EXTLV_GET_ITEM_FONT;
 
+/**
+ * Gets the text color of a subitem.
+ *
+ * \return The text color, or CLR_DEFAULT to use the default text color.
+ */
+typedef _Function_class_(PH_EXTLV_GET_SUBITEM_TEXT_COLOR)
+COLORREF NTAPI PH_EXTLV_GET_SUBITEM_TEXT_COLOR(
+    _In_ LONG Index,
+    _In_ LONG SubItem,
+    _In_ PVOID Param,
+    _In_opt_ PVOID Context
+    );
+typedef PH_EXTLV_GET_SUBITEM_TEXT_COLOR* PPH_EXTLV_GET_SUBITEM_TEXT_COLOR;
+
 typedef struct _PH_EXTLV_SETCOMPAREFUNCTION
 {
     PPH_COMPARE_FUNCTION CompareFunction;
@@ -3039,7 +3031,7 @@ PhSetHeaderSortIcon(
     _In_ PH_SORT_ORDER Order
     );
 
-// next 1122
+// next 1123
 
 #define ELVM_INIT (WM_APP + 1102)
 #define ELVM_ADDFALLBACKCOLUMN (WM_APP + 1106)
@@ -3052,6 +3044,7 @@ PhSetHeaderSortIcon(
 #define ELVM_RESERVED4 (WM_APP + 1118)
 #define ELVM_SETITEMCOLORFUNCTION (WM_APP + 1111)
 #define ELVM_SETSUBITEMDRAWFUNCTION (WM_APP + 1120)
+#define ELVM_SETSUBITEMTEXTCOLORFUNCTION (WM_APP + 1122)
 #define ELVM_SETITEMFONTFUNCTION (WM_APP + 1117)
 #define ELVM_RESERVED1 (WM_APP + 1112)
 #define ELVM_SETREDRAW (WM_APP + 1116)
@@ -3082,6 +3075,8 @@ PhSetHeaderSortIcon(
     SendMessage((hWnd), ELVM_SETITEMCOLORFUNCTION, 0, (LPARAM)(ItemColorFunction))
 #define ExtendedListView_SetSubItemDrawFunction(hWnd, SubItemDrawFunction) \
     SendMessage((hWnd), ELVM_SETSUBITEMDRAWFUNCTION, 0, (LPARAM)(SubItemDrawFunction))
+#define ExtendedListView_SetSubItemTextColorFunction(hWnd, SubItemTextColorFunction) \
+    SendMessage((hWnd), ELVM_SETSUBITEMTEXTCOLORFUNCTION, 0, (LPARAM)(SubItemTextColorFunction))
 #define ExtendedListView_SetItemFontFunction(hWnd, ItemFontFunction) \
     SendMessage((hWnd), ELVM_SETITEMFONTFUNCTION, 0, (LPARAM)(ItemFontFunction))
 #define ExtendedListView_SetRedraw(hWnd, Redraw) \
@@ -3143,7 +3138,7 @@ NTAPI
 PhListView_SetItemCount(
     _In_ PPH_LISTVIEW_CONTEXT Context,
     _In_ LONG ItemCount,
-    _In_ LV_LISTVIEW_SETITEMCOUNT_FLAGS Flags
+    _In_ ULONG Flags
     );
 
 PHLIBAPI
@@ -4040,55 +4035,7 @@ PhLoadImageFromFile(
 
 // Acrylic support
 
-typedef enum _WINDOWCOMPOSITIONATTRIB
-{
-    WCA_UNDEFINED = 0,
-    WCA_NCRENDERING_ENABLED = 1,                // q: BOOL
-    WCA_NCRENDERING_POLICY = 2,                 // s: ULONG // DWMNCRENDERINGPOLICY
-    WCA_TRANSITIONS_FORCEDISABLED = 3,          // s: BOOL
-    WCA_ALLOW_NCPAINT = 4,                      // s: BOOL
-    WCA_CAPTION_BUTTON_BOUNDS = 5,              // q: RECT
-    WCA_NONCLIENT_RTL_LAYOUT = 6,               // s: BOOL
-    WCA_FORCE_ICONIC_REPRESENTATION = 7,        // s: BOOL
-    WCA_EXTENDED_FRAME_BOUNDS = 8,              // q: RECT
-    WCA_HAS_ICONIC_BITMAP = 9,                  // q: BOOL
-    WCA_THEME_ATTRIBUTES = 10,                  // s: ULONG
-    WCA_NCRENDERING_EXILED = 11,                // q: BOOL
-    WCA_NCADORNMENTINFO = 12,                   // q:
-    WCA_EXCLUDED_FROM_LIVEPREVIEW = 13,         // s: BOOL
-    WCA_VIDEO_OVERLAY_ACTIVE = 14,              // q: BOOL
-    WCA_FORCE_ACTIVEWINDOW_APPEARANCE = 15,     // s: BOOL
-    WCA_DISALLOW_PEEK = 16,                     // s: BOOL
-    WCA_CLOAK = 17,                             // s: ULONG
-    WCA_CLOAKED = 18,                           // q: ULONG // DWM_CLOAKED_*
-    WCA_ACCENT_POLICY = 19,                     // s: ACCENT_POLICY // since WIN11
-    WCA_FREEZE_REPRESENTATION = 20,             // s: BOOL
-    WCA_EVER_UNCLOAKED = 21,                    // q: BOOL
-    WCA_VISUAL_OWNER = 22,                      // s: HANDLE
-    WCA_HOLOGRAPHIC = 23,                       // q: BOOL
-    WCA_EXCLUDED_FROM_DDA = 24,                 // s: BOOL
-    WCA_PASSIVEUPDATEMODE = 25,                 // s: BOOL
-    WCA_USEDARKMODECOLORS = 26,                 // s: BOOL
-    WCA_CORNER_STYLE = 27,                      // s: ULONG // DWM_WINDOW_CORNER_PREFERENCE
-    WCA_PART_COLOR = 28,                        // s: ULONG // COLORREF
-    WCA_DISABLE_MOVESIZE_FEEDBACK = 29,         // s: BOOL
-    WCA_SYSTEMBACKDROP_TYPE = 30,               // s: ULONG // DWM_SYSTEMBACKDROP_TYPE
-    WCA_SET_TAGGED_WINDOW_RECT = 31,            // s: RECT
-    WCA_CLEAR_TAGGED_WINDOW_RECT = 32,          // s: RECT
-    WCA_REMOTEAPP_POLICY = 33,                  // s: ULONG // since 24H2
-    WCA_HAS_ACCENT_POLICY = 34,                 // q: BOOL
-    WCA_REDIRECTIONBITMAP_FILL_COLOR = 35,      // s: ULONG // COLORREF
-    WCA_REDIRECTIONBITMAP_ALPHA = 36,           // s: UCHAR
-    WCA_BORDER_MARGINS = 37,                    // s: MARGINS
-    WCA_LAST
-} WINDOWCOMPOSITIONATTRIB;
-
-typedef struct _WINDOWCOMPOSITIONATTRIBUTEDATA
-{
-    WINDOWCOMPOSITIONATTRIB Attribute;
-    PVOID Data;
-    SIZE_T Length;
-} WINDOWCOMPOSITIONATTRIBUTEDATA, *PWINDOWCOMPOSITIONATTRIBUTEDATA;
+// WINDOWCOMPOSITIONATTRIB and WINDOWCOMPOSITIONATTRIBUTEDATA are defined in ntuser.h.
 
 typedef struct _PH_WINDOW_MARGINS
 {
@@ -4112,6 +4059,37 @@ NTAPI
 PhSetWindowCompositionAttribute(
     _In_ HWND WindowHandle,
     _In_ PWINDOWCOMPOSITIONATTRIBUTEDATA AttributeData
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhSetWindowCloak(
+    _In_ HWND WindowHandle,
+    _In_ BOOLEAN Cloak
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhSetWindowRedirectionBitmapFillColor(
+    _In_ HWND WindowHandle,
+    _In_ COLORREF FillColor
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhSetWindowRedirectionBitmapAlpha(
+    _In_ HWND WindowHandle,
+    _In_ BOOLEAN Enable
+    );
+
+PHLIBAPI
+BOOLEAN
+NTAPI
+PhGetSystemAnimationsEnabledRegistry(
+    VOID
     );
 
 // TODO: https://stackoverflow.com/questions/12304848/fast-algorithm-to-invert-an-argb-color-value-to-abgr/42133405#42133405
@@ -4392,11 +4370,12 @@ extern HFONT PhApplicationFont;
 extern HFONT PhTreeWindowFont;
 extern HFONT PhMonospaceFont;
 extern HBRUSH PhThemeWindowBackgroundBrush;
+EXTERN_C HBRUSH PhStockDcBrush;
+EXTERN_C HBRUSH PhStockNullBrush;
 extern BOOLEAN PhEnableThemeSupport;
 extern BOOLEAN PhEnableThemeAcrylicSupport;
 extern BOOLEAN PhEnableThemeAcrylicWindowSupport;
 extern BOOLEAN PhEnableThemeNativeButtons;
-extern BOOLEAN PhEnableThemeListviewBorder;
 EXTERN_C BOOLEAN PhEnableWindowBorderColor;
 
 typedef enum _PH_WINDOW_THEME_ID
@@ -4572,6 +4551,15 @@ PhSetWindowShadowDisplayAffinity(
     );
 
 PHLIBAPI
+ULONG
+PhGetWindowShadowOwnerOccluders(
+    _In_opt_ HWND OwnerWindowHandle,
+    _In_opt_ HWND FocusWindowHandle,
+    _Out_writes_to_(Count, return) PRECT Rects,
+    _In_ ULONG Count
+    );
+
+PHLIBAPI
 VOID
 NTAPI
 PhApplyThemeMode(
@@ -4623,6 +4611,29 @@ VOID
 NTAPI
 PhInitializeThemeWindowGroupBoxEx(
     _In_ HWND GroupBoxHandle
+    );
+
+PHLIBAPI
+VOID
+NTAPI
+PhInitializeThemeWindowGroupBoxes(
+    _In_ HWND ParentWindowHandle
+    );
+
+/**
+ * Paints the WS_BORDER and WS_EX_CLIENTEDGE band of a control as a themed outline. Call it
+ * from the control's WM_NCPAINT handler, after any default painting of the scrollbars.
+ *
+ * \param WindowHandle A handle to the control.
+ * \param UpdateRegion The WM_NCPAINT update region, or NULL or HRGN_FULL for the whole frame.
+ * \return TRUE if the control has a border and it was painted.
+ */
+PHLIBAPI
+BOOLEAN
+NTAPI
+PhThemeWindowDrawControlBorder(
+    _In_ HWND WindowHandle,
+    _In_opt_ HRGN UpdateRegion
     );
 
 PHLIBAPI
@@ -4732,14 +4743,14 @@ PhInitializeWindowThemeMainMenu(
 
 typedef union _UAHMENUITEMMETRICS
 {
-    struct { DWORD cx; DWORD cy; } rgsizeBar[2];
-    struct { DWORD cx; DWORD cy; } rgsizePopup[4];
+    struct { ULONG cx; ULONG cy; } rgsizeBar[2];
+    struct { ULONG cx; ULONG cy; } rgsizePopup[4];
 } UAHMENUITEMMETRICS, *PUAHMENUITEMMETRICS;
 
 typedef struct _UAHMENUPOPUPMETRICS
 {
-    DWORD rgcx[4];
-    DWORD fUpdateMaxWidths : 2;
+    ULONG rgcx[4];
+    ULONG fUpdateMaxWidths : 2;
 } UAHMENUPOPUPMETRICS, *PUAHMENUPOPUPMETRICS;
 
 #define UAHMENU_FLAG_POPUP 0x00000001
@@ -4748,7 +4759,7 @@ typedef struct _UAHMENU
 {
     HMENU hmenu;
     HDC hdc;
-    DWORD dwFlags;
+    ULONG dwFlags;
 } UAHMENU, *PUAHMENU;
 
 typedef struct _UAHMENUITEM
@@ -5046,10 +5057,12 @@ HWND PhSelectWindowFromScreenSnapshot(
     VOID
     );
 
-typedef BOOLEAN (NTAPI* PPH_WINDOW_TARGETING_CALLBACK)(
+typedef _Function_class_(PH_WINDOW_TARGETING_CALLBACK)
+BOOLEAN NTAPI PH_WINDOW_TARGETING_CALLBACK(
     _In_ HWND WindowHandle,
     _In_opt_ PVOID Context
     );
+typedef PH_WINDOW_TARGETING_CALLBACK* PPH_WINDOW_TARGETING_CALLBACK;
 
 typedef struct _PH_WINDOW_TARGETING_CONTEXT
 {
@@ -5121,7 +5134,7 @@ PHLIBAPI
 HRESULT
 NTAPI
 PhCreateDispatcherQueueController(
-    _In_ PH_DISPATCHER_QUEUE_OPTIONS Options,
+    _In_ PPH_DISPATCHER_QUEUE_OPTIONS Options,
     _COM_Outptr_ PVOID *Controller
     );
 

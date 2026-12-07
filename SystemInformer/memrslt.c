@@ -29,6 +29,7 @@ typedef struct _MEMORY_RESULTS_CONTEXT
     HANDLE ProcessId;
     PPH_LIST Results;
     HWND ListViewHandle;
+    HFONT WindowFont;
     PH_LAYOUT_MANAGER LayoutManager;
 
     ULONG SortColumn;
@@ -133,6 +134,10 @@ static VOID FilterResults(
                     PWSTR upperDisplay;
 
                     upperDisplay = PhAllocateForMemorySearch(result->Display.Length + sizeof(WCHAR));
+
+                    if (!upperDisplay)
+                        continue;
+
                     // Copy the null terminator as well.
                     memcpy(upperDisplay, result->Display.Buffer, result->Display.Length + sizeof(WCHAR));
 
@@ -275,8 +280,10 @@ INT_PTR CALLBACK PhpMemoryResultsDlgProc(
             }
 
             context->ListViewHandle = lvHandle = GetDlgItem(hwndDlg, IDC_LIST);
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(hwndDlg));
             PhSetListViewStyle(lvHandle, TRUE, TRUE);
             PhSetControlTheme(lvHandle, L"explorer");
+            SetWindowFont(lvHandle, context->WindowFont, FALSE);
             PhAddListViewColumn(lvHandle, 0, 0, 0, LVCFMT_LEFT, 120, L"Address");
             PhAddListViewColumn(lvHandle, 1, 1, 1, LVCFMT_LEFT, 120, L"Base Address");
             PhAddListViewColumn(lvHandle, 2, 2, 2, LVCFMT_LEFT, 80, L"Length");
@@ -348,6 +355,9 @@ INT_PTR CALLBACK PhpMemoryResultsDlgProc(
             PhDeleteLayoutManager(&context->LayoutManager);
             PhUnregisterDialog(hwndDlg);
             PhRemoveWindowContext(hwndDlg, PH_WINDOW_CONTEXT_DEFAULT);
+
+            if (context->WindowFont)
+                DeleteFont(context->WindowFont);
 
             PhDereferenceMemoryResults((PPH_MEMORY_RESULT *)context->Results->Items, context->Results->Count);
             PhDereferenceObject(context->Results);
@@ -454,7 +464,7 @@ INT_PTR CALLBACK PhpMemoryResultsDlgProc(
                     point.x = 0;
                     point.y = buttonRect.bottom;
 
-                    ClientToScreen(GetDlgItem(hwndDlg, IDC_FILTER), &point);
+                    PhClientToScreen(GetDlgItem(hwndDlg, IDC_FILTER), &point);
                     selectedItem = PhShowEMenu(menu, hwndDlg, PH_EMENU_SHOW_LEFTRIGHT,
                         PH_ALIGN_LEFT | PH_ALIGN_TOP, point.x, point.y);
 
@@ -762,6 +772,11 @@ INT_PTR CALLBACK PhpMemoryResultsDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewHandle, windowFont, TRUE);
+
             PhLayoutManagerUpdate(&context->LayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&context->LayoutManager);
         }
@@ -813,5 +828,6 @@ VOID PhShowMemoryResultsDialog(
         context
         );
     ShowWindow(windowHandle, SW_SHOW);
+    PhUpdateWindow(windowHandle);
     SetForegroundWindow(windowHandle);
 }

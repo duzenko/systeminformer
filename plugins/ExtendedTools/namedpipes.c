@@ -13,6 +13,7 @@
 #include <secedit.h>
 #include <kphuser.h>
 #include <hndlinfo.h>
+#include <ntstrsafe.h>
 
 #define ET_PIPE_ENUM_MAX_COLUMNS 15
 #define ET_PIPE_NOTIFY_BUFFER_SIZE (16 * 1024)
@@ -45,6 +46,7 @@ typedef struct _PIPE_ENUM_DIALOG_CONTEXT
     HWND WindowHandle;
     HWND ParentWindowHandle;
     HWND ListViewWndHandle;
+    HFONT WindowFont;
     PH_LAYOUT_MANAGER LayoutManager;
     PPH_LIST PipeList;
     HANDLE PipeDirectoryHandle;
@@ -129,7 +131,7 @@ VOID EtReplaceNamedPipeList(
         PipeList->Count,
         LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL
         );
-    InvalidateRect(Context->ListViewWndHandle, NULL, FALSE);
+    PhInvalidateRect(Context->ListViewWndHandle, NULL, FALSE);
 
     EtDestroyNamedPipeList(oldPipeList);
     ExtendedListView_SetRedraw(Context->ListViewWndHandle, TRUE);
@@ -225,7 +227,7 @@ PPIPE_ENUM_ITEM EtCreateNamedPipeDirectoryItem(
             EtSetNamedPipeItemText(item, 2, PH_AUTO_T(PH_STRING, PhStdGetClientIdName(&clientId))->Buffer);
         }
 
-        if (NT_SUCCESS(NtQueryInformationFile(pipeHandle, &isb, &pipeLocalInfo, sizeof(pipeLocalInfo), FilePipeLocalInformation)))
+        if (NT_SUCCESS(NtQueryInformationFile(pipeHandle, &isb, &pipeLocalInfo, sizeof(FILE_PIPE_LOCAL_INFORMATION), FilePipeLocalInformation)))
         {
             // Will always be client, since we opened the pipe by name. NtCreateNamedPipeFile must be used to create/open the server end.
             assert(pipeLocalInfo.NamedPipeEnd == FILE_PIPE_CLIENT_END);
@@ -283,7 +285,7 @@ PPIPE_ENUM_ITEM EtCreateNamedPipeDirectoryItem(
                 EtSetNamedPipeItemText(item, 10, L"Accept");
         }
 
-        if (NT_SUCCESS(NtQueryInformationFile(pipeHandle, &isb, &pipeInfo, sizeof(pipeInfo), FilePipeInformation)))
+        if (NT_SUCCESS(NtQueryInformationFile(pipeHandle, &isb, &pipeInfo, sizeof(FILE_PIPE_INFORMATION), FilePipeInformation)))
         {
             switch (pipeInfo.ReadMode)
             {
@@ -375,7 +377,7 @@ PPIPE_ENUM_ITEM EtCreateNamedPipeHandleItem(
         HandleInfo->Handle,
         FilePipeLocalInformation,
         &pipeLocalInfo,
-        sizeof(pipeLocalInfo),
+        sizeof(FILE_PIPE_LOCAL_INFORMATION),
         NULL
         )))
     {
@@ -484,7 +486,7 @@ PPIPE_ENUM_ITEM EtCreateNamedPipeHandleItem(
         HandleInfo->Handle,
         FilePipeInformation,
         &pipeInfo,
-        sizeof(pipeInfo),
+        sizeof(FILE_PIPE_INFORMATION),
         NULL
         )))
     {
@@ -1117,6 +1119,9 @@ INT_PTR CALLBACK EtPipeEnumDlgProc(
             PhSetListViewStyle(context->ListViewWndHandle, TRUE, TRUE);
             PhSetControlTheme(context->ListViewWndHandle, L"explorer");
 
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(WindowHandle));
+            SetWindowFont(context->ListViewWndHandle, context->WindowFont, FALSE);
+
             if (context->UseKph)
             {
                 PhAddListViewColumn(context->ListViewWndHandle, 0, 0, 0, LVCFMT_LEFT, 40, L"End");
@@ -1195,6 +1200,8 @@ INT_PTR CALLBACK EtPipeEnumDlgProc(
                 PhSaveListViewColumnsToSetting(SETTING_NAME_PIPE_ENUM_LISTVIEW_COLUMNS, context->ListViewWndHandle);
 
             PhDeleteLayoutManager(&context->LayoutManager);
+            if (context->WindowFont)
+                DeleteFont(context->WindowFont);
             EtDestroyNamedPipeList(context->PipeList);
             PhFree(context);
         }
@@ -1211,6 +1218,11 @@ INT_PTR CALLBACK EtPipeEnumDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewWndHandle, windowFont, TRUE);
+
             PhLayoutManagerUpdate(&context->LayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&context->LayoutManager);
         }
@@ -1285,16 +1297,11 @@ INT_PTR CALLBACK EtPipeEnumDlgProc(
                         WCHAR value[PH_INT32_STR_LEN_1];
 
                         PhPrintUInt32(value, (ULONG)dispInfo->item.iItem + 1);
-                        wcsncpy_s(dispInfo->item.pszText, dispInfo->item.cchTextMax, value, _TRUNCATE);
+                        RtlStringCchCopy(dispInfo->item.pszText, dispInfo->item.cchTextMax, value);
                     }
                     else if ((ULONG)dispInfo->item.iSubItem < RTL_NUMBER_OF(item->Text))
                     {
-                        wcsncpy_s(
-                            dispInfo->item.pszText,
-                            dispInfo->item.cchTextMax,
-                            PhGetStringOrEmpty(item->Text[dispInfo->item.iSubItem]),
-                            _TRUNCATE
-                            );
+                        RtlStringCchCopy(dispInfo->item.pszText, dispInfo->item.cchTextMax, PhGetStringOrEmpty(item->Text[dispInfo->item.iSubItem]));
                     }
                 }
             }

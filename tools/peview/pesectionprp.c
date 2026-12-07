@@ -113,6 +113,8 @@ typedef struct _PV_SECTION_CONTEXT
     PH_TN_FILTER_SUPPORT FilterSupport;
     PPH_HASHTABLE NodeHashtable;
     PPH_LIST NodeList;
+
+    PH_RUNDOWN_PROTECT WorkerRundown;
 } PV_SECTION_CONTEXT, *PPV_SECTION_CONTEXT;
 
 typedef enum _SECTION_TREE_MENU_ITEM
@@ -411,6 +413,7 @@ NTSTATUS PvpPeSectionsEnumerateThread(
     }
 
     PostMessage(Context->DialogHandle, WM_PV_SEARCH_FINISHED, 0, 0);
+    PhReleaseRundownProtection(&Context->WorkerRundown);
     return STATUS_SUCCESS;
 }
 
@@ -446,6 +449,7 @@ INT_PTR CALLBACK PvPeSectionsDlgProc(
     if (uMsg == WM_INITDIALOG)
     {
         context = PhAllocateZero(sizeof(PV_SECTION_CONTEXT));
+        PhInitializeRundownProtection(&context->WorkerRundown);
         PhSetWindowContext(hwndDlg, PH_WINDOW_CONTEXT_DEFAULT, context);
 
         if (lParam)
@@ -490,13 +494,19 @@ INT_PTR CALLBACK PvPeSectionsDlgProc(
             PhAddLayoutItem(&context->LayoutManager, context->SearchHandle, NULL, PH_ANCHOR_TOP | PH_ANCHOR_RIGHT);
             PhAddLayoutItem(&context->LayoutManager, context->TreeNewHandle, NULL, PH_ANCHOR_ALL);
 
-            PhCreateThread2(PvpPeSectionsEnumerateThread, context);
+            PhAcquireRundownProtection(&context->WorkerRundown);
+
+            if (!NT_SUCCESS(PhCreateThread2(PvpPeSectionsEnumerateThread, context)))
+                PhReleaseRundownProtection(&context->WorkerRundown);
 
             PhInitializeWindowTheme(hwndDlg, PhEnableThemeSupport);
         }
         break;
     case WM_DESTROY:
         {
+            // The worker only posts, so waiting here cannot deadlock.
+            PhWaitForRundownProtection(&context->WorkerRundown);
+
             PhSaveSettingsSectionList(context);
             PvDeleteSectionTree(context);
             PhRemoveWindowContext(hwndDlg, PH_WINDOW_CONTEXT_DEFAULT);
@@ -680,12 +690,12 @@ INT_PTR CALLBACK PvPeSectionsDlgProc(
             SetBkMode((HDC)wParam, TRANSPARENT);
             SetTextColor((HDC)wParam, RGB(0, 0, 0));
             SetDCBrushColor((HDC)wParam, RGB(255, 255, 255));
-            return (INT_PTR)PhGetStockBrush(DC_BRUSH);
+            return (INT_PTR)PhStockDcBrush;
         }
         break;
     case WM_KEYDOWN:
         {
-            if (LOWORD(wParam) == 'K' && GetKeyState(VK_CONTROL) < 0)
+            if (LOWORD(wParam) == 'K' && PhGetKeyState(VK_CONTROL))
             {
                 SetFocus(context->SearchHandle);
                 return TRUE;

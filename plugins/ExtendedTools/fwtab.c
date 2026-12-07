@@ -103,14 +103,15 @@ BOOLEAN FwTabPageCallback(
             ULONG thinRows;
             ULONG treelistBorder;
             ULONG treelistCustomColors;
-            PH_TREENEW_CREATEPARAMS treelistCreateParams = { 0 };
+            PH_TREENEW_CREATEPARAMS treelistCreateParams = { sizeof(PH_TREENEW_CREATEPARAMS) };
+            RECT clientRect = { 0 };
 
             FwTreeColorNew = PhGetIntegerSetting(L"ColorNew");
             FwTreeColorRemoved = PhGetIntegerSetting(L"ColorRemoved");
             FwTreeHighlightingDuration = PhGetIntegerSetting(L"HighlightingDuration");
 
             thinRows = PhGetIntegerSetting(SETTING_THIN_ROWS) ? TN_STYLE_THIN_ROWS : 0;
-            treelistBorder = (PhGetIntegerSetting(SETTING_TREE_LIST_BORDER_ENABLE) && !PhGetIntegerSetting(SETTING_ENABLE_THEME_SUPPORT)) ? WS_BORDER : 0;
+            treelistBorder = PhGetIntegerSetting(SETTING_TREE_LIST_BORDER_ENABLE) ? WS_BORDER : 0;
             treelistCustomColors = PhGetIntegerSetting(SETTING_TREE_LIST_CUSTOM_COLORS_ENABLE) ? TN_STYLE_CUSTOM_COLORS : 0;
 
             if (treelistCustomColors)
@@ -120,14 +121,18 @@ BOOLEAN FwTabPageCallback(
                 treelistCreateParams.SelectionColor = PhGetIntegerSetting(SETTING_TREE_LIST_CUSTOM_COLOR_SELECTION);
             }
 
+            // Create the tree with the tab page container client area so the first layout
+            // and paint use the final size.
+            PhGetClientRect(Parameter2, &clientRect);
+
             FwTreeNewHandle = PhCreateWindow(
                 PH_TREENEW_CLASSNAME,
                 NULL,
                 WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | TN_STYLE_ICONS | TN_STYLE_DOUBLE_BUFFERED | thinRows | treelistBorder | treelistCustomColors,
-                0,
-                0,
-                0,
-                0,
+                clientRect.left,
+                clientRect.top,
+                clientRect.right - clientRect.left,
+                clientRect.bottom - clientRect.top,
                 Parameter2,
                 NULL,
                 NULL,
@@ -285,6 +290,7 @@ VOID EtInitializeFirewallTab(
     VOID
     )
 {
+    PTOOLSTATUS_TAB_INFO tabInfo;
     PH_MAIN_TAB_PAGE page;
 
     memset(&page, 0, sizeof(PH_MAIN_TAB_PAGE));
@@ -294,11 +300,11 @@ VOID EtInitializeFirewallTab(
 
     if (EtFwToolStatusInterface = PhGetPluginInterfaceZ(TOOLSTATUS_INTERFACE_NAME, TOOLSTATUS_INTERFACE_VERSION))
     {
-        PTOOLSTATUS_TAB_INFO tabInfo;
-
-        tabInfo = EtFwToolStatusInterface->RegisterTabInfo(EtFwAddedTabPage->Index, &FwTreeBannerText);
-        tabInfo->ActivateContent = FwToolStatusActivateContent;
-        tabInfo->GetTreeNewHandle = FwToolStatusGetTreeNewHandle;
+        if (tabInfo = EtFwToolStatusInterface->RegisterTabInfo(EtFwAddedTabPage->Index, &FwTreeBannerText))
+        {
+            tabInfo->ActivateContent = FwToolStatusActivateContent;
+            tabInfo->GetTreeNewHandle = FwToolStatusGetTreeNewHandle;
+        }
     }
 }
 
@@ -554,7 +560,7 @@ VOID UpdateFwNode(
     memset(FwNode->TextCache, 0, sizeof(PH_STRINGREF) * FW_COLUMN_MAXIMUM);
 
     PhInvalidateTreeNewNode(&FwNode->Node, TN_CACHE_ICON);
-    TreeNew_NodesStructured(FwTreeNewHandle);
+    TreeNew_InvalidateNode(FwTreeNewHandle, &FwNode->Node);
 }
 
 VOID FwTickNodes(
@@ -678,7 +684,7 @@ VOID FwUpdateNodeLocalAddressString(
 
                 if (NT_SUCCESS(PhIpv4AddressToString(&FwNode->LocalEndpoint.Address.InAddr, 0, FwNode->LocalAddressString, &ipv4AddressStringLength)))
                 {
-                    FwNode->LocalAddressStringLength = (ipv4AddressStringLength - 1);
+                    FwNode->LocalAddressStringLength = (ULONG)(ipv4AddressStringLength - sizeof(ANSI_NULL));
                 }
             }
             break;
@@ -688,7 +694,7 @@ VOID FwUpdateNodeLocalAddressString(
 
                 if (NT_SUCCESS(PhIpv6AddressToString(&FwNode->LocalEndpoint.Address.In6Addr, FwNode->ScopeId, 0, FwNode->LocalAddressString, &ipv6AddressStringLength)))
                 {
-                    FwNode->LocalAddressStringLength = (ipv6AddressStringLength - 1);
+                    FwNode->LocalAddressStringLength = (ULONG)(ipv6AddressStringLength - sizeof(ANSI_NULL));
                 }
             }
             break;
@@ -735,7 +741,7 @@ VOID FwUpdateNodeRemoteAddressString(
 
                 if (NT_SUCCESS(PhIpv4AddressToString(&FwNode->RemoteEndpoint.Address.InAddr, 0, FwNode->RemoteAddressString, &ipv4AddressStringLength)))
                 {
-                    FwNode->RemoteAddressStringLength = (ipv4AddressStringLength - 1);
+                    FwNode->RemoteAddressStringLength = (ULONG)(ipv4AddressStringLength - sizeof(ANSI_NULL));
                 }
             }
             break;
@@ -745,7 +751,7 @@ VOID FwUpdateNodeRemoteAddressString(
 
                 if (NT_SUCCESS(PhIpv6AddressToString(&FwNode->RemoteEndpoint.Address.In6Addr, FwNode->ScopeId, 0, FwNode->RemoteAddressString, &ipv6AddressStringLength)))
                 {
-                    FwNode->RemoteAddressStringLength = (ipv6AddressStringLength - 1);
+                    FwNode->RemoteAddressStringLength = (ULONG)(ipv6AddressStringLength - sizeof(ANSI_NULL));
                 }
             }
             break;
@@ -1670,7 +1676,7 @@ BOOLEAN NTAPI FwTreeNewCallback(
             switch (keyEvent->VirtualKey)
             {
             case 'C':
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                     EtFwHandleFwCommand(WindowHandle, FW_ITEM_COMMAND_ID_COPY);
                 break;
             }
@@ -1737,7 +1743,7 @@ BOOLEAN NTAPI FwTreeNewCallback(
                     if (node->CountryIconIndex != INT_ERROR)
                     {
                         rect.left += FwTreeLeftMarginPadding;
-                        EtFwDrawCountryIcon(hdc, rect, node->CountryIconIndex);
+                        EtFwDrawCountryIcon(hdc, &rect, node->CountryIconIndex);
                         rect.left += FwTreeRightMarginPadding;
                     }
 
@@ -1877,7 +1883,7 @@ VOID EtFwInvalidateAllFwNodes(
         PhInvalidateTreeNewNode(&node->Node, TN_CACHE_COLOR);
     }
 
-    InvalidateRect(TreeNewHandle, NULL, FALSE);
+    PhInvalidateRect(TreeNewHandle, NULL, FALSE);
 }
 
 VOID EtFwInvalidateAllFwNodesHostnames(
@@ -1957,7 +1963,7 @@ VOID EtFwHandleFwCommand(
 
             if (entry = EtFwGetSelectedFwItem())
             {
-                EtFwShowPingWindow(GetParent(TreeWindowHandle), entry->RemoteEndpoint);
+                EtFwShowPingWindow(SystemInformer_GetWindowHandle(), &entry->RemoteEndpoint);
             }
         }
         break;
@@ -1967,7 +1973,7 @@ VOID EtFwHandleFwCommand(
 
             if (entry = EtFwGetSelectedFwItem())
             {
-                EtFwShowTracerWindow(GetParent(TreeWindowHandle), entry->RemoteEndpoint);
+                EtFwShowTracerWindow(SystemInformer_GetWindowHandle(), &entry->RemoteEndpoint);
             }
         }
         break;
@@ -1977,7 +1983,7 @@ VOID EtFwHandleFwCommand(
 
             if (entry = EtFwGetSelectedFwItem())
             {
-                EtFwShowWhoisWindow(GetParent(TreeWindowHandle), entry->RemoteEndpoint);
+                EtFwShowWhoisWindow(SystemInformer_GetWindowHandle(), &entry->RemoteEndpoint);
             }
         }
         break;

@@ -655,6 +655,8 @@ PPH_STRING NTAPI PhGetMemoryRegionUseText(
         return PhFormatString(L"LEAP_SECOND_DATA");
     case DesktopHeapRegion:
         return PhFormatString(L"Desktop heap");
+    case ShadowStackRegion:
+        return PhFormatString(L"Shadow stack (thread %lu)", HandleToUlong(MemoryItem->u.ShadowStack.ThreadId));
     default:
         return NULL;
     }
@@ -1243,7 +1245,7 @@ BOOLEAN NTAPI PhpMemoryTreeNewCallback(
             switch (keyEvent->VirtualKey)
             {
             case 'C':
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                     SendMessage(context->ParentWindowHandle, WM_COMMAND, ID_MEMORY_COPY, 0);
                 break;
             case VK_RETURN:

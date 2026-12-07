@@ -22,7 +22,7 @@ PH_CALLBACK_REGISTRATION MainMenuInitializingCallbackRegistration;
 PH_CALLBACK_REGISTRATION NetworkMenuInitializingCallbackRegistration;
 PH_CALLBACK_REGISTRATION NetworkTreeNewInitializingCallbackRegistration;
 PH_CALLBACK_REGISTRATION TreeNewMessageCallbackRegistration;
-PH_CALLBACK_REGISTRATION ProcessesUpdatedCallbackRegistration;
+PH_CALLBACK_REGISTRATION NetworkProviderUpdatedCallbackRegistration;
 
 HWND NetworkTreeNewHandle = NULL;
 BOOLEAN NetworkExtensionEnabled = FALSE;
@@ -93,13 +93,13 @@ static BOOLEAN ParseNetworkAddress(
         return TRUE;
     }
 
-    if (ParseNetworkString(
+    if (!NT_SUCCESS(PhParseNetworkString(
         AddressString,
         NET_STRING_ANY_ADDRESS | NET_STRING_ANY_SERVICE,
         &addressInfo,
         NULL,
         NULL
-        ) != ERROR_SUCCESS)
+        )))
     {
         return FALSE;
     }
@@ -212,7 +212,7 @@ VOID NTAPI MenuItemCallback(
             {
                 if (ParseNetworkAddress(selectedChoice->Buffer, &remoteEndpoint))
                 {
-                    ShowPingWindowFromAddress(menuItem->OwnerWindow, remoteEndpoint);
+                    ShowPingWindowFromAddress(menuItem->OwnerWindow, &remoteEndpoint);
                     break;
                 }
             }
@@ -238,7 +238,7 @@ VOID NTAPI MenuItemCallback(
             {
                 if (ParseNetworkAddress(selectedChoice->Buffer, &remoteEndpoint))
                 {
-                    ShowTracertWindowFromAddress(menuItem->OwnerWindow, remoteEndpoint);
+                    ShowTracertWindowFromAddress(menuItem->OwnerWindow, &remoteEndpoint);
                     break;
                 }
             }
@@ -264,7 +264,7 @@ VOID NTAPI MenuItemCallback(
             {
                 if (ParseNetworkAddress(selectedChoice->Buffer, &remoteEndpoint))
                 {
-                    ShowWhoisWindowFromAddress(menuItem->OwnerWindow, remoteEndpoint);
+                    ShowWhoisWindowFromAddress(menuItem->OwnerWindow, &remoteEndpoint);
                     break;
                 }
             }
@@ -545,6 +545,40 @@ VOID PhpNetworkItemToRow6(
     Row->dwRemotePort = _byteswap_ushort((USHORT)NetworkItem->RemoteEndpoint.Port);
 }
 
+static VOID NetworkItemEnableStats(
+    _In_ PPH_NETWORK_ITEM NetworkItem
+    )
+{
+    if (NetworkItem->ProtocolType == PH_NETWORK_PROTOCOL_TCP4)
+    {
+        MIB_TCPROW tcpRow;
+        TCP_ESTATS_DATA_RW_v0 dataRw;
+        TCP_ESTATS_PATH_RW_v0 pathRw;
+
+        dataRw.EnableCollection = TRUE;
+        pathRw.EnableCollection = TRUE;
+
+        PhpNetworkItemToRow(&tcpRow, NetworkItem);
+
+        PhSetPerTcpConnectionEStats(&tcpRow, TcpConnectionEstatsData, (PUCHAR)&dataRw, 0, sizeof(TCP_ESTATS_DATA_RW_v0), 0);
+        PhSetPerTcpConnectionEStats(&tcpRow, TcpConnectionEstatsPath, (PUCHAR)&pathRw, 0, sizeof(TCP_ESTATS_PATH_RW_v0), 0);
+    }
+    else if (NetworkItem->ProtocolType == PH_NETWORK_PROTOCOL_TCP6)
+    {
+        MIB_TCP6ROW tcp6Row;
+        TCP_ESTATS_DATA_RW_v0 dataRw;
+        TCP_ESTATS_PATH_RW_v0 pathRw;
+
+        dataRw.EnableCollection = TRUE;
+        pathRw.EnableCollection = TRUE;
+
+        PhpNetworkItemToRow6(&tcp6Row, NetworkItem);
+
+        PhSetPerTcp6ConnectionEStats(&tcp6Row, TcpConnectionEstatsData, (PUCHAR)&dataRw, 0, sizeof(TCP_ESTATS_DATA_RW_v0), 0);
+        PhSetPerTcp6ConnectionEStats(&tcp6Row, TcpConnectionEstatsPath, (PUCHAR)&pathRw, 0, sizeof(TCP_ESTATS_PATH_RW_v0), 0);
+    }
+}
+
 VOID NTAPI NetworkNodeCreateCallback(
     _In_ PVOID Object,
     _In_ PH_EM_OBJECT_TYPE ObjectType,
@@ -558,56 +592,25 @@ VOID NTAPI NetworkNodeCreateCallback(
     {
         ULONG remoteCountryCode;
         PPH_STRING remoteCountryName;
+        LONG remoteCountryIconIndex;
 
-        if (LookupCountryCode(
-            networkNode->NetworkItem->RemoteEndpoint.Address,
+        if (LookupCountryCodeEx(
+            &networkNode->NetworkItem->RemoteEndpoint.Address,
             &remoteCountryCode,
-            &remoteCountryName
+            &remoteCountryName,
+            &remoteCountryIconIndex
             ))
         {
             PhMoveReference(&extension->RemoteCountryName, remoteCountryName);
-            extension->CountryIconIndex = LookupCountryIcon(remoteCountryCode);
+            extension->CountryIconIndex = remoteCountryIconIndex;
         }
 
         extension->CountryValid = TRUE;
     }
 
-    if (!extension->StatsEnabled)
-    {
-        if (NetworkExtensionEnabled)
-        {
-            if (networkNode->NetworkItem->ProtocolType == PH_NETWORK_PROTOCOL_TCP4)
-            {
-                MIB_TCPROW tcpRow;
-                TCP_ESTATS_DATA_RW_v0 dataRw;
-                TCP_ESTATS_PATH_RW_v0 pathRw;
-
-                dataRw.EnableCollection = TRUE;
-                pathRw.EnableCollection = TRUE;
-
-                PhpNetworkItemToRow(&tcpRow, networkNode->NetworkItem);
-
-                SetPerTcpConnectionEStats(&tcpRow, TcpConnectionEstatsData, (PUCHAR)&dataRw, 0, sizeof(TCP_ESTATS_DATA_RW_v0), 0);
-                SetPerTcpConnectionEStats(&tcpRow, TcpConnectionEstatsPath, (PUCHAR)&pathRw, 0, sizeof(TCP_ESTATS_PATH_RW_v0), 0);
-            }
-            else if (networkNode->NetworkItem->ProtocolType == PH_NETWORK_PROTOCOL_TCP6)
-            {
-                MIB_TCP6ROW tcp6Row;
-                TCP_ESTATS_DATA_RW_v0 dataRw;
-                TCP_ESTATS_PATH_RW_v0 pathRw;
-
-                dataRw.EnableCollection = TRUE;
-                pathRw.EnableCollection = TRUE;
-
-                PhpNetworkItemToRow6(&tcp6Row, networkNode->NetworkItem);
-
-                SetPerTcp6ConnectionEStats(&tcp6Row, TcpConnectionEstatsData, (PUCHAR)&dataRw, 0, sizeof(TCP_ESTATS_DATA_RW_v0), 0);
-                SetPerTcp6ConnectionEStats(&tcp6Row, TcpConnectionEstatsPath, (PUCHAR)&pathRw, 0, sizeof(TCP_ESTATS_PATH_RW_v0), 0);
-            }
-        }
-
-        extension->StatsEnabled = TRUE;
-    }
+    // Note: Extended TCP statistics are enabled by NetworkProviderUpdatedCallback once the
+    // node exists. This avoids blocking the UI thread with syscalls during node creation. (dmex)
+    extension->NodePresent = TRUE;
 }
 
 VOID UpdateNetworkNode(
@@ -654,6 +657,8 @@ VOID UpdateNetworkNode(
         {
             if (Extension->NumberOfBytesIn)
                 PhMoveReference(&Extension->BytesIn, PhFormatSize(Extension->NumberOfBytesIn, ULONG_MAX));
+            else
+                PhClearReference(&Extension->BytesIn);
 
             if (!NetworkExtensionEnabled && !Extension->BytesIn && PhGetOwnTokenAttributes().Elevated)
                 PhMoveReference(&Extension->BytesIn, PhCreateString(L"Extended TCP statistics are disabled"));
@@ -663,6 +668,8 @@ VOID UpdateNetworkNode(
         {
             if (Extension->NumberOfBytesOut)
                 PhMoveReference(&Extension->BytesOut, PhFormatSize(Extension->NumberOfBytesOut, ULONG_MAX));
+            else
+                PhClearReference(&Extension->BytesOut);
 
             if (!NetworkExtensionEnabled && !Extension->BytesOut && PhGetOwnTokenAttributes().Elevated)
                 PhMoveReference(&Extension->BytesOut, PhCreateString(L"Extended TCP statistics are disabled"));
@@ -672,6 +679,8 @@ VOID UpdateNetworkNode(
         {
             if (Extension->NumberOfLostPackets)
                 PhMoveReference(&Extension->LossText, PhFormatUInt64(Extension->NumberOfLostPackets, TRUE));
+            else
+                PhClearReference(&Extension->LossText);
 
             if (!NetworkExtensionEnabled && !Extension->LossText && PhGetOwnTokenAttributes().Elevated)
                 PhMoveReference(&Extension->LossText, PhCreateString(L"Extended TCP statistics are disabled"));
@@ -681,6 +690,8 @@ VOID UpdateNetworkNode(
         {
             if (Extension->VarianceRtt)
                 PhMoveReference(&Extension->JitterText, PhFormatUInt64(Extension->VarianceRtt, TRUE));
+            else
+                PhClearReference(&Extension->JitterText);
 
             if (!NetworkExtensionEnabled && !Extension->JitterText && PhGetOwnTokenAttributes().Elevated)
                 PhMoveReference(&Extension->JitterText, PhCreateString(L"Extended TCP statistics are disabled"));
@@ -690,6 +701,8 @@ VOID UpdateNetworkNode(
         {
             if (Extension->SampleRtt)
                 PhMoveReference(&Extension->LatencyText, PhFormatUInt64(Extension->SampleRtt, TRUE));
+            else
+                PhClearReference(&Extension->LatencyText);
 
             if (!NetworkExtensionEnabled && !Extension->LatencyText && PhGetOwnTokenAttributes().Elevated)
                 PhMoveReference(&Extension->LatencyText, PhCreateString(L"Extended TCP statistics are disabled"));
@@ -796,14 +809,14 @@ VOID NTAPI TreeNewMessageCallback(
             {
                 if (extension->CountryIconIndex != INT_ERROR)
                 {
-                    DrawCountryIcon(hdc, rect, extension->CountryIconIndex);
+                    DrawCountryIcon(hdc, &rect, extension->CountryIconIndex);
                     rect.left += GeoCountryImageSize.cx + 2;
                 }
 
                 DrawText(
                     hdc,
                     extension->RemoteCountryName->Buffer,
-                    (INT)extension->RemoteCountryName->Length / sizeof(WCHAR),
+                    (LONG)extension->RemoteCountryName->Length / sizeof(WCHAR),
                     &rect,
                     DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS | DT_SINGLELINE
                     );
@@ -838,17 +851,18 @@ BOOLEAN NetworkToolsGeoIpFlushCache(
 }
 
 _Function_class_(PH_CALLBACK_FUNCTION)
-VOID ProcessesUpdatedCallback(
+VOID NetworkProviderUpdatedCallback(
     _In_ PVOID Parameter,
     _In_opt_ PVOID Context
     )
 {
+    PPH_PROVIDER_UPDATED_EVENT updateEvent = Parameter;
     PLIST_ENTRY listEntry;
 
     if (!NetworkExtensionEnabled)
         return;
 
-    if (PtrToUlong(Parameter) < 3)
+    if (!updateEvent || updateEvent->RunCount < 3)
         return;
 
     NetworkToolsGeoIpFlushCache();
@@ -861,14 +875,33 @@ VOID ProcessesUpdatedCallback(
     {
         PNETWORK_EXTENSION extension = CONTAINING_RECORD(listEntry, NETWORK_EXTENSION, ListEntry);
         PPH_NETWORK_ITEM networkItem;
+        ULONG64 previousBytesIn;
+        ULONG64 previousBytesOut;
+        ULONG64 previousLostPackets;
+        ULONG previousSampleRtt;
+        ULONG previousVarianceRtt;
 
-        if (!extension || !extension->StatsEnabled)
+        if (!extension || !extension->NodePresent)
             continue;
 
         networkItem = extension->NetworkItem;
 
         if (!networkItem)
             continue;
+
+        previousBytesIn = extension->NumberOfBytesIn;
+        previousBytesOut = extension->NumberOfBytesOut;
+        previousLostPackets = extension->NumberOfLostPackets;
+        previousSampleRtt = extension->SampleRtt;
+        previousVarianceRtt = extension->VarianceRtt;
+
+        if (!extension->StatsEnabled)
+        {
+            // Enable here instead of the UI thread. (dmex)
+            NetworkItemEnableStats(networkItem);
+            extension->StatsEnabled = TRUE;
+            continue;
+        }
 
         // eStats is only valid for established TCP connections.
         if (networkItem->State != MIB_TCP_STATE_ESTAB)
@@ -891,19 +924,19 @@ VOID ProcessesUpdatedCallback(
 
             PhpNetworkItemToRow(&tcpRow, networkItem);
 
-            if (GetPerTcpConnectionEStats(
+            if (PhGetPerTcpConnectionEStats(
                 &tcpRow,
                 TcpConnectionEstatsData,
-                (PUCHAR)&dataRw,
+                &dataRw,
                 0,
                 sizeof(TCP_ESTATS_DATA_RW_v0),
                 NULL,
                 0,
                 0,
-                (PUCHAR)&dataRod,
+                &dataRod,
                 0,
                 sizeof(TCP_ESTATS_DATA_ROD_v0)
-                ) == ERROR_SUCCESS)
+                ) == STATUS_SUCCESS)
             {
                 if (dataRw.EnableCollection)
                 {
@@ -912,23 +945,29 @@ VOID ProcessesUpdatedCallback(
                 }
             }
 
-            if (GetPerTcpConnectionEStats(
+            if (PhGetPerTcpConnectionEStats(
                 &tcpRow,
                 TcpConnectionEstatsPath,
-                (PUCHAR)&pathRw,
+                &pathRw,
                 0,
                 sizeof(TCP_ESTATS_PATH_RW_v0),
                 NULL,
                 0,
                 0,
-                (PUCHAR)&pathRod,
+                &pathRod,
                 0,
                 sizeof(TCP_ESTATS_PATH_ROD_v0)
-                ) == ERROR_SUCCESS)
+                ) == STATUS_SUCCESS)
             {
                 if (pathRw.EnableCollection)
                 {
-                    extension->NumberOfLostPackets = UInt32Add32To64(pathRod.FastRetran, pathRod.PktsRetrans);
+                    ULONG lostPackets;
+
+                    if (NT_SUCCESS(RtlULongAdd(pathRod.FastRetran, pathRod.PktsRetrans, &lostPackets)))
+                        extension->NumberOfLostPackets = lostPackets;
+                    else
+                        extension->NumberOfLostPackets = ULONG_MAX;
+
                     extension->SampleRtt = pathRod.SampleRtt;
                     extension->VarianceRtt = pathRod.RttVar;
 
@@ -949,19 +988,19 @@ VOID ProcessesUpdatedCallback(
 
             PhpNetworkItemToRow6(&tcp6Row, networkItem);
 
-            if (GetPerTcp6ConnectionEStats(
+            if (PhGetPerTcp6ConnectionEStats(
                 &tcp6Row,
                 TcpConnectionEstatsData,
-                (PUCHAR)&dataRw,
+                &dataRw,
                 0,
                 sizeof(TCP_ESTATS_DATA_RW_v0),
                 NULL,
                 0,
                 0,
-                (PUCHAR)&dataRod,
+                &dataRod,
                 0,
                 sizeof(TCP_ESTATS_DATA_ROD_v0)
-                ) == ERROR_SUCCESS)
+                ) == STATUS_SUCCESS)
             {
                 if (dataRw.EnableCollection)
                 {
@@ -970,23 +1009,29 @@ VOID ProcessesUpdatedCallback(
                 }
             }
 
-            if (GetPerTcp6ConnectionEStats(
+            if (PhGetPerTcp6ConnectionEStats(
                 &tcp6Row,
                 TcpConnectionEstatsPath,
-                (PUCHAR)&pathRw,
+                &pathRw,
                 0,
                 sizeof(TCP_ESTATS_PATH_RW_v0),
                 NULL,
                 0,
                 0,
-                (PUCHAR)&pathRod,
+                &pathRod,
                 0,
                 sizeof(TCP_ESTATS_PATH_ROD_v0)
-                ) == ERROR_SUCCESS)
+                ) == STATUS_SUCCESS)
             {
                 if (pathRw.EnableCollection)
                 {
-                    extension->NumberOfLostPackets = UInt32Add32To64(pathRod.FastRetran, pathRod.PktsRetrans);
+                    ULONG lostPackets;
+
+                    if (NT_SUCCESS(RtlULongAdd(pathRod.FastRetran, pathRod.PktsRetrans, &lostPackets)))
+                        extension->NumberOfLostPackets = lostPackets;
+                    else
+                        extension->NumberOfLostPackets = ULONG_MAX;
+
                     extension->SampleRtt = pathRod.SampleRtt;
                     extension->VarianceRtt = pathRod.RttVar;
 
@@ -1090,10 +1135,10 @@ LOGICAL DllMain(
                 );
 
             PhRegisterCallback(
-                PhGetGeneralCallback(GeneralCallbackProcessesUpdated),
-                ProcessesUpdatedCallback,
+                PhGetGeneralCallback(GeneralCallbackNetworkProviderUpdatedEvent),
+                NetworkProviderUpdatedCallback,
                 NULL,
-                &ProcessesUpdatedCallbackRegistration
+                &NetworkProviderUpdatedCallbackRegistration
                 );
 
             PhPluginSetObjectExtension(

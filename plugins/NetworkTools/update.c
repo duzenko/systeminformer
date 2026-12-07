@@ -369,12 +369,12 @@ BOOLEAN GeoLiteDownloadUpdateToFile(
         ULONG64 timeTicks;
         ULONG64 timeBitsPerSecond;
         ULONG bytesDownloaded = 0;
-        ULONG bytesTotalDownloaded = 0;
+        ULONG64 bytesTotalDownloaded = 0;
         IO_STATUS_BLOCK isb;
         BYTE buffer[PAGE_SIZE];
 
         memset(buffer, 0, sizeof(buffer));
-        PhQuerySystemTime(&timeStart);
+        PhQueryUnbiasedInterruptTime(&timeStart);
 
         while (TRUE)
         {
@@ -420,16 +420,20 @@ BOOLEAN GeoLiteDownloadUpdateToFile(
             PhUpdateHash(&hashContext, buffer, bytesDownloaded);
 
             // Query the current time
-            PhQuerySystemTime(&timeNow);
+            PhQueryUnbiasedInterruptTime(&timeNow);
 
             // Calculate the number of ticks
-            bytesTotalDownloaded += (ULONG)isb.Information;
-            timeTicks = (timeNow.QuadPart - timeStart.QuadPart) / PH_TICKS_PER_SEC;
-            timeBitsPerSecond = bytesTotalDownloaded / __max(timeTicks, 1);
+            bytesTotalDownloaded += (ULONG64)isb.Information;
+            timeTicks = (ULONG64)(timeNow.QuadPart - timeStart.QuadPart);
+            timeBitsPerSecond = 0;
+            PhMultiplyDivide128(bytesTotalDownloaded, PH_TICKS_PER_SEC, timeTicks, 0, &timeBitsPerSecond);
 
             // Update download status (TODO: Update on timer callback)
             {
-                ULONG percent = PhMultiplyDivide(bytesTotalDownloaded, 100, httpContentLength);
+                ULONG64 percentValue = 0;
+
+                PhMultiplyDivide128(bytesTotalDownloaded, 100, httpContentLength, 0, &percentValue);
+                ULONG percent = (ULONG)percentValue;
                 PH_FORMAT format[9];
                 WCHAR string[MAX_PATH];
 
@@ -678,6 +682,7 @@ LRESULT CALLBACK GeoLiteDialogSubclassProc(
                 ShowWindow(WindowHandle, SW_RESTORE);
             else
                 ShowWindow(WindowHandle, SW_SHOW);
+            PhUpdateWindow(WindowHandle);
 
             SetForegroundWindow(WindowHandle);
         }

@@ -354,6 +354,25 @@ VOID AtpSendResult(
     PhDereferenceObject(resultJson);
 }
 
+VOID AtpSendCacheableResult(
+    _In_ PAT_CONNECTION Connection,
+    _In_ PPH_BYTES IdJson,
+    _In_ PVOID Result,
+    _In_ BOOLEAN Modern
+    )
+{
+    if (Modern)
+    {
+        if (!PhGetJsonObject(Result, "ttlMs"))
+            PhAddJsonObjectInt64(Result, "ttlMs", 0);
+
+        if (!PhGetJsonObject(Result, "cacheScope"))
+            PhAddJsonObject(Result, "cacheScope", "private");
+    }
+
+    AtpSendResult(Connection, IdJson, Result, Modern);
+}
+
 VOID AtpSendRequest(
     _In_ PAT_CONNECTION Connection,
     _In_ ULONG Id,
@@ -574,7 +593,7 @@ VOID AtpHandleDiscover(
     PhAddJsonObjectInt64(meta, AT_META_SCHEMA_VERSION, AT_SCHEMA_VERSION);
     PhAddJsonObjectValue(result, "_meta", meta);
 
-    AtpSendResult(Connection, IdJson, result, TRUE);
+    AtpSendCacheableResult(Connection, IdJson, result, TRUE);
 }
 
 VOID AtpHandleToolsList(
@@ -591,7 +610,7 @@ VOID AtpHandleToolsList(
     AtEnumTools(tools);
     PhAddJsonObjectValue(result, "tools", tools);
 
-    AtpSendResult(Connection, IdJson, result, Modern);
+    AtpSendCacheableResult(Connection, IdJson, result, Modern);
 }
 
 VOID AtpHandlePromptsList(
@@ -608,7 +627,7 @@ VOID AtpHandlePromptsList(
     AtEnumPrompts(prompts);
     PhAddJsonObjectValue(result, "prompts", prompts);
 
-    AtpSendResult(Connection, IdJson, result, Modern);
+    AtpSendCacheableResult(Connection, IdJson, result, Modern);
 }
 
 PPH_BYTES AtpFormatPrompt(
@@ -725,7 +744,7 @@ VOID AtpHandleResourcesList(
     AtEnumResources(resources);
     PhAddJsonObjectValue(result, "resources", resources);
 
-    AtpSendResult(Connection, IdJson, result, Modern);
+    AtpSendCacheableResult(Connection, IdJson, result, Modern);
 }
 
 PVOID AtpCreateTextContent(
@@ -1049,7 +1068,7 @@ VOID AtpHandleResourcesRead(
                 root = PhCreateJsonObject();
                 PhAddJsonObjectValue(root, "contents", contents);
 
-                AtpSendResult(Connection, IdJson, root, Meta->Modern);
+                AtpSendCacheableResult(Connection, IdJson, root, Meta->Modern);
                 PhDereferenceObject(text);
             }
             else
@@ -1077,21 +1096,25 @@ BOOLEAN AtpDeferRequest(
     )
 {
     PAT_DEFERRED_REQUEST request;
+    SIZE_T deferredBytes;
+    SIZE_T allocationSize;
 
     // A bounded queue: a client cannot grow the process by streaming requests into a wait.
     if (Connection->DeferredCount >= AT_MAX_DEFERRED_REQUESTS ||
-        Connection->DeferredBytes + Length > AT_MAX_DEFERRED_BYTES)
+        !NT_SUCCESS(RtlSizeTAdd(Connection->DeferredBytes, Length, &deferredBytes)) ||
+        deferredBytes > AT_MAX_DEFERRED_BYTES ||
+        !NT_SUCCESS(RtlSizeTAdd(UFIELD_OFFSET(AT_DEFERRED_REQUEST, Payload), Length, &allocationSize)))
     {
         return FALSE;
     }
 
-    request = PhAllocate(UFIELD_OFFSET(AT_DEFERRED_REQUEST, Payload) + Length);
+    request = PhAllocate(allocationSize);
     request->IdJson = PhReferenceObject(IdJson);
     request->Length = Length;
-    memcpy(request->Payload, Payload, Length);
+    RtlCopyMemory(request->Payload, Payload, Length);
     InsertTailList(&Connection->DeferredRequests, &request->ListEntry);
     Connection->DeferredCount++;
-    Connection->DeferredBytes += Length;
+    Connection->DeferredBytes = deferredBytes;
 
     return TRUE;
 }
@@ -1272,7 +1295,7 @@ AT_INCOMING_RESULT AtpProcessIncoming(
             PVOID templates = PhCreateJsonObject();
 
             PhAddJsonObjectValue(templates, "resourceTemplates", PhCreateJsonArray());
-            AtpSendResult(Connection, idJson, templates, meta.Modern);
+            AtpSendCacheableResult(Connection, idJson, templates, meta.Modern);
         }
         else if (AtpEqualStringUtf8(method, "server/discover"))
         {
@@ -1513,18 +1536,6 @@ AT_CONSENT_RESULT AtpInterpretElicitResult(
     return result;
 }
 
-// PhQueryWaitTime is inline and references WindowsVersion, which the host does not export.
-static ULONG64 AtpQueryWaitTime(
-    VOID
-    )
-{
-    LARGE_INTEGER interruptTime;
-
-    PhQueryUnbiasedInterruptTime(&interruptTime);
-
-    return (ULONG64)interruptTime.QuadPart;
-}
-
 AT_CONSENT_RESULT AtpElicitLegacy(
     _In_ PAT_TOOL_CALL Call,
     _In_ PCAT_ACTION_INFO Action,
@@ -1543,7 +1554,7 @@ AT_CONSENT_RESULT AtpElicitLegacy(
 
     AtpSendRequest(connection, requestId, "elicitation/create", AtpCreateElicitationParams(Call, Action, Target, includeMode));
 
-    startTick = AtpQueryWaitTime();
+    startTick = PhQueryWaitTime();
 
     while (!AtConnectionIsClosing(connection))
     {
@@ -1553,7 +1564,7 @@ AT_CONSENT_RESULT AtpElicitLegacy(
         PVOID response = NULL;
         AT_INCOMING_RESULT incoming;
 
-        if (AtpQueryWaitTime() - startTick > UInt32x32To64(AT_ELICITATION_TIMEOUT_MS, PH_TIMEOUT_MS))
+        if (PhQueryWaitTime() - startTick > UInt32x32To64(AT_ELICITATION_TIMEOUT_MS, PH_TIMEOUT_MS))
             return AtConsentTimeout;
 
         if (!NT_SUCCESS(AtConnectionPeek(connection, &available)))
@@ -1628,7 +1639,7 @@ PAT_PENDING_CONSENT AtpAllocatePendingConsent(
     PAT_PENDING_CONSENT oldest = NULL;
     ULONG i;
 
-    PhQuerySystemTime(&now);
+    PhQueryUnbiasedInterruptTime(&now);
 
     for (i = 0; i < AT_MAX_PENDING_CONSENTS; i++)
     {
@@ -1661,7 +1672,7 @@ AT_CONSENT_RESULT AtpElicitModern(
     ULONG64 identity[4] = { 0 };
 
     if (Target)
-        memcpy(identity, Target->Identity, sizeof(identity));
+        RtlCopyMemory(identity, Target->Identity, sizeof(identity));
 
     // A retry that carries our state and the client's answer.
 
@@ -1669,7 +1680,7 @@ AT_CONSENT_RESULT AtpElicitModern(
     {
         BOOLEAN matches;
 
-        PhQuerySystemTime(&now);
+        PhQueryUnbiasedInterruptTime(&now);
 
         // Bind the state to this action and this exact target; consume it whatever the answer.
         matches =
@@ -1688,10 +1699,10 @@ AT_CONSENT_RESULT AtpElicitModern(
     }
 
     pending = AtpAllocatePendingConsent(connection);
-    PhQuerySystemTime(&now);
+    PhQueryUnbiasedInterruptTime(&now);
     pending->Used = TRUE;
     pending->Action = Action->Action;
-    memcpy(pending->Identity, identity, sizeof(identity));
+    RtlCopyMemory(pending->Identity, identity, sizeof(identity));
     // A full 64 bits in one call.
     pending->Nonce = PhGenerateRandomNumber64();
     pending->Expiry.QuadPart = now.QuadPart + (LONGLONG)AT_PENDING_CONSENT_TIMEOUT_MS * PH_TIMEOUT_MS;

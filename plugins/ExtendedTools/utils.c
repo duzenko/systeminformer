@@ -174,12 +174,8 @@ ULONG64 EtCalculateRate(
 {
     ULONG64 number;
 
-    if (EtRateIntervalMs == 0)
+    if (!PhMultiplyDivide128(ValuePerPeriod, 1000, EtRateIntervalMs, 0, &number))
         return 0;
-
-    number = ValuePerPeriod;
-    number *= 1000;
-    number /= EtRateIntervalMs;
 
     return number;
 }
@@ -311,7 +307,7 @@ NTSTATUS EtpQueryAdapterPropertyString(
     regInfo->QueryFlags.TranslatePath = 1;
     regInfo->ValueType = REG_MULTI_SZ;
 
-    memcpy(regInfo->ValueName, PropertyName->Buffer, PropertyName->Length);
+    RtlCopyMemory(regInfo->ValueName, PropertyName->Buffer, PropertyName->Length);
 
     if (!NT_SUCCESS(status = EtQueryAdapterInformation(
         AdapterHandle,
@@ -365,7 +361,7 @@ NTSTATUS EtpQueryAdapterProperty(
     queryBuffer->QueryType = D3DDDI_QUERYREGISTRY_ADAPTERKEY;
     queryBuffer->QueryFlags.TranslatePath = 1;
     queryBuffer->ValueType = REG_MULTI_SZ;
-    memcpy(queryBuffer->ValueName, PropertyName->Buffer, PropertyName->Length);
+    RtlCopyMemory(queryBuffer->ValueName, PropertyName->Buffer, PropertyName->Length);
 
     status = EtQueryAdapterInformation(
         AdapterHandle,
@@ -1303,7 +1299,7 @@ PPH_LIST EtInitializeGraphicsAdapters(
         deviceProperties[0].Key = DEVPKEY_Device_InstanceId;
         deviceProperties[0].Store = DEVPROP_STORE_SYSTEM;
 
-        memset(&deviceFilterCompoundProp, 0, sizeof(deviceFilterCompoundProp));
+        memset(&deviceFilterCompoundProp, 0, sizeof(DEVPROPCOMPKEY));
         deviceFilterCompoundProp.Key = DEVPKEY_DeviceInterface_ClassGuid;
         deviceFilterCompoundProp.Store = DEVPROP_STORE_SYSTEM;
 

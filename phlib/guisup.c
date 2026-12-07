@@ -70,7 +70,7 @@ static PH_QUEUED_LOCK WindowCallbackListLock = PH_QUEUED_LOCK_INIT;
 static ULONG WindowCallbackFlsIndex = FLS_OUT_OF_INDEXES;
 static ULONG_PTR WindowCallbackCookie = 0;
 static PH_INITONCE PhpBufferedPaintInitOnce = PH_INITONCE_INIT;
-static BOOLEAN PhpBufferedPaintUxThemeInitialized = FALSE;
+static ULONG PhpBufferedPaintUxThemeFlsIndex = FLS_OUT_OF_INDEXES;
 static ULONG PhBufferedPaintFlsIndex = FLS_OUT_OF_INDEXES;
 
 static typeof(&OpenThemeDataForDpi) OpenThemeDataForDpi_I = NULL;
@@ -117,6 +117,9 @@ VOID PhGuiSupportInitialization(
     )
 {
     PVOID baseAddress;
+
+    PhStockDcBrush = PhGetStockBrush(DC_BRUSH);
+    PhStockNullBrush = PhGetStockBrush(NULL_BRUSH);
 
     WindowCallbackCookie = (ULONG_PTR)PhGenerateRandomNumber64();
     WindowCallbackFlsIndex = FlsAlloc(PhWindowFlsCallback);
@@ -1979,7 +1982,7 @@ LONG PhSelectComboBoxString(
 
         ComboBox_SetCurSel(WindowHandle, index);
 
-        InvalidateRect(WindowHandle, NULL, FALSE);
+        PhInvalidateRect(WindowHandle, NULL, FALSE);
 
         return index;
     }
@@ -4306,8 +4309,11 @@ VOID PhLayoutManagerLayout(
 
     Manager->LayoutNumber++;
 
-    if (!PhGetClientRect(Manager->RootItem.Handle, &Manager->RootItem.Rect))
+    if (!PhGetClientRect(Manager->RootItem.Handle, &Manager->RootItem.Rect) ||
+        PhRectEmpty(&Manager->RootItem.Rect))
+    {
         return;
+    }
 
     PhGetSizeDpiValue(&Manager->RootItem.Rect, Manager->WindowDpi, FALSE);
 
@@ -4330,7 +4336,7 @@ VOID PhLayoutManagerLayout(
 
         if (FlagOn(item->Anchor, PH_LAYOUT_FORCE_INVALIDATE))
         {
-            InvalidateRect(item->Handle, NULL, FALSE);
+            PhInvalidateRect(item->Handle, NULL, FALSE);
         }
         else if (FlagOn(item->Anchor, PH_LAYOUT_IMMEDIATE_RESIZE))
         {
@@ -5256,10 +5262,12 @@ NTSTATUS PhBuildHwndList(
 
     while (TRUE)
     {
-        if ((SIZE_T)entryCount > SIZE_MAX / sizeof(HWND))
+        SIZE_T allocationSize;
+
+        if (!NT_SUCCESS(RtlSizeTMult(entryCount, sizeof(HWND), &allocationSize)))
             return STATUS_INTEGER_OVERFLOW;
 
-        buffer = (HWND *)PhAllocateZeroSafe((SIZE_T)entryCount * sizeof(HWND));
+        buffer = (HWND *)PhAllocateZeroSafe(allocationSize);
         if (!buffer)
             return STATUS_NO_MEMORY;
 
@@ -5517,7 +5525,7 @@ VOID PhSetGroupBoxText(
     PhSetWindowText(WindowHandle, WindowText);
     SendMessage(WindowHandle, WM_SETREDRAW, TRUE, 0);
 
-    InvalidateRect(WindowHandle, NULL, FALSE);
+    PhInvalidateRect(WindowHandle, NULL, FALSE);
 }
 
 VOID PhSetWindowAlwaysOnTop(
@@ -5534,7 +5542,42 @@ VOID PhSetWindowAlwaysOnTop(
         );
 }
 
-_Success_(return)
+/**
+ * Determines whether the specified window is overlapped by other windows.
+ *
+ * \param WindowHandle Handle to the window to check for overlap.
+ * \return TRUE if the window is overlapped by other windows; FALSE otherwise.
+ */
+BOOLEAN PhIsWindowOverlapped(
+    _In_ HWND WindowHandle
+    )
+{
+    RECT rectThisWindow = { 0 };
+    RECT rectOtherWindow = { 0 };
+    RECT rectIntersection = { 0 };
+    HWND windowHandle = WindowHandle;
+
+    if (!PhGetWindowRect(WindowHandle, &rectThisWindow))
+        return FALSE;
+
+    while ((windowHandle = GetWindow(windowHandle, GW_HWNDPREV)) && windowHandle != WindowHandle)
+    {
+        if (!(PhGetWindowStyle(windowHandle) & WS_VISIBLE))
+            continue;
+
+        if (!PhGetWindowRect(windowHandle, &rectOtherWindow))
+            continue;
+
+        if (!(PhGetWindowStyleEx(windowHandle) & WS_EX_TOPMOST) &&
+            PhIntersectRect(&rectIntersection, &rectThisWindow, &rectOtherWindow))
+        {
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 NTSTATUS PhSendMessageTimeout(
     _In_ HWND WindowHandle,
     _In_ ULONG WindowMessage,
@@ -6919,10 +6962,16 @@ VOID PhCustomDrawTreeTimeLine(
     }
     else
     {
-        percent = (LONG)(
-            ((ULONG64)createTime.QuadPart * 100 + ((ULONG64)startTime.QuadPart / 2)) /
-            (ULONG64)startTime.QuadPart
+        ULONG64 timelinePercent = 0;
+
+        PhMultiplyDivide128(
+            createTime.QuadPart,
+            100,
+            startTime.QuadPart,
+            (ULONG64)startTime.QuadPart / 2, 
+            &timelinePercent
             );
+        percent = (LONG)timelinePercent;
 
         if (percent < 0) percent = 0;
         else if (percent > 100) percent = 100;
@@ -6933,13 +6982,13 @@ VOID PhCustomDrawTreeTimeLine(
     {
         FillRect(Hdc, CellRect, PhThemeWindowBackgroundBrush);
         SetDCBrushColor(Hdc, FlagOn(Flags, PH_DRAW_TIMELINE_OVERFLOW) ? RGB(128, 128, 128) : RGB(0, 130, 135));
-        SelectBrush(Hdc, PhGetStockBrush(DC_BRUSH));
+        SelectBrush(Hdc, PhStockDcBrush);
     }
     else
     {
         FillRect(Hdc, CellRect, (HBRUSH)(COLOR_BTNFACE + 1));
         SetDCBrushColor(Hdc, FlagOn(Flags, PH_DRAW_TIMELINE_OVERFLOW) ? RGB(128, 128, 128) : RGB(158, 202, 158));
-        SelectBrush(Hdc, PhGetStockBrush(DC_BRUSH));
+        SelectBrush(Hdc, PhStockDcBrush);
     }
 
     PhInflateRect(&drawRect, -1, -1);
@@ -7613,30 +7662,41 @@ NTSTATUS PhGetWindowCompositionAttribute(
     return PhGetLastWin32ErrorAsNtStatus();
 }
 
+/**
+ * Sets a DWM window composition attribute.
+ *
+ * \param WindowHandle A handle to the target window.
+ * \param AttributeData The attribute, data buffer and buffer length to set.
+ * \return NTSTATUS Successful or errant status.
+ * \remarks user32!SetWindowCompositionAttribute is a pure forwarder to
+ * win32u!NtUserSetWindowCompositionAttribute with no client-side validation, so the
+ * system call is invoked directly.
+ */
 NTSTATUS PhSetWindowCompositionAttribute(
     _In_ HWND WindowHandle,
     _In_ PWINDOWCOMPOSITIONATTRIBUTEDATA AttributeData
     )
 {
     static PH_INITONCE initOnce = PH_INITONCE_INIT;
-    static BOOL (WINAPI* SetWindowCompositionAttribute_I)(
-        _In_ HWND WindowHandle,
-        _In_ PWINDOWCOMPOSITIONATTRIBUTEDATA AttributeData
-        ) = NULL;
+    static typeof(&NtUserSetWindowCompositionAttribute) NtUserSetWindowCompositionAttribute_I = NULL;
 
     if (PhBeginInitOnce(&initOnce))
     {
-        SetWindowCompositionAttribute_I = PhGetDllProcedureAddressZ(L"user32.dll", "SetWindowCompositionAttribute", 0);
+        PVOID baseAddress;
+
+        if (baseAddress = PhGetDllHandle(L"win32u.dll"))
+        {
+            NtUserSetWindowCompositionAttribute_I = PhGetDllBaseProcedureAddress(baseAddress, "NtUserSetWindowCompositionAttribute", 0);
+        }
+
         PhEndInitOnce(&initOnce);
     }
 
-    if (SetWindowCompositionAttribute_I)
-    {
-        if (SetWindowCompositionAttribute_I(WindowHandle, AttributeData))
-        {
-            return STATUS_SUCCESS;
-        }
-    }
+    if (!NtUserSetWindowCompositionAttribute_I)
+        return STATUS_PROCEDURE_NOT_FOUND;
+
+    if (NtUserSetWindowCompositionAttribute_I(WindowHandle, AttributeData))
+        return STATUS_SUCCESS;
 
     return PhGetLastWin32ErrorAsNtStatus();
 }
@@ -7661,6 +7721,141 @@ NTSTATUS PhSetWindowAcrylicCompositionColor(
     };
 
     return PhSetWindowCompositionAttribute(WindowHandle, &attribute);
+}
+
+/**
+ * Cloaks or uncloaks a window.
+ *
+ * A cloaked window remains visible to the window manager (and continues to be
+ * composed and rendered) but is not displayed on screen.
+ *
+ * \param WindowHandle A handle to the target window.
+ * \param Cloak TRUE to cloak the window, FALSE to uncloak the window.
+ * \return NTSTATUS Successful or errant status.
+ */
+NTSTATUS PhSetWindowCloak(
+    _In_ HWND WindowHandle,
+    _In_ BOOLEAN Cloak
+    )
+{
+    ULONG cloak = Cloak ? TRUE : FALSE;
+    WINDOWCOMPOSITIONATTRIBUTEDATA attribute =
+    {
+        WCA_CLOAK,
+        &cloak,
+        sizeof(ULONG)
+    };
+
+    return PhSetWindowCompositionAttribute(WindowHandle, &attribute);
+}
+
+/**
+ * Sets the color DWM uses to fill the window's redirection bitmap.
+ *
+ * The fill color is shown by the compositor before the window has painted
+ * (for example during creation or resizing), avoiding white flashes.
+ *
+ * \param WindowHandle A handle to the target window.
+ * \param FillColor The COLORREF used to fill the redirection bitmap.
+ * \return NTSTATUS Successful or errant status.
+ * \remarks win32kfull!NtUserSetWindowCompositionAttribute (WCA_REDIRECTIONBITMAP_FILL_COLOR, 0x23):
+ * - Any non-zero value whose top byte is not 0xFF fails with ERROR_INVALID_PARAMETER,
+ *   so FillColor | 0xFF000000 is required.
+ * - The top byte is discarded and only the low 24 bits are stored (tagWND+0xB4 = value & 0x00FFFFFF).
+ * - A value of 0 returns the window to the default fill (tagWND+0xB4 = 0xFFFFFFFF).
+ *   This helper passes 0 through unchanged to reset the fill; any other color gets the marker byte.
+ *   As a consequence pure black (RGB(0, 0, 0)) cannot be set; use RGB(0, 0, 1) instead.
+ * - The low 24 bits are stored as-is, so they are in COLORREF (0x00BBGGRR) order.
+ */
+NTSTATUS PhSetWindowRedirectionBitmapFillColor(
+    _In_ HWND WindowHandle,
+    _In_ COLORREF FillColor
+    )
+{
+    ULONG fillColor = FillColor ? (FillColor | 0xFF000000) : 0;
+    WINDOWCOMPOSITIONATTRIBUTEDATA attribute =
+    {
+        WCA_REDIRECTIONBITMAP_FILL_COLOR,
+        &fillColor,
+        sizeof(ULONG)
+    };
+
+    return PhSetWindowCompositionAttribute(WindowHandle, &attribute);
+}
+
+/**
+ * Enables or disables alpha for the window's DWM redirection bitmap.
+ *
+ * \param WindowHandle A handle to the target window.
+ * \param Enable TRUE to have DWM honor the redirection bitmap alpha channel, FALSE to treat it as opaque.
+ * \return NTSTATUS Successful or errant status.
+ * \remarks win32kfull!SetWindowCompositionAlpha (WCA_REDIRECTIONBITMAP_ALPHA, 0x24):
+ * - It only applies to top-level windows or layered child windows.
+ * - The value becomes a single on/off flag (value != 0), stored as bit 19 (0x80000)
+ *   of the window's composition flags.
+ * - If the flag is already in the requested state, the call returns success and does nothing else.
+ * - Otherwise it updates the flag and passes attribute 0x24 on to DWM.
+ * - It never reads the fill color, so it does not change the WCA_REDIRECTIONBITMAP_FILL_COLOR
+ *   check. The attribute is set-only (querying it fails with ERROR_INVALID_PARAMETER).
+ */
+NTSTATUS PhSetWindowRedirectionBitmapAlpha(
+    _In_ HWND WindowHandle,
+    _In_ BOOLEAN Enable
+    )
+{
+    BOOL enable = !!Enable;
+    WINDOWCOMPOSITIONATTRIBUTEDATA attribute =
+    {
+        WCA_REDIRECTIONBITMAP_ALPHA,
+        &enable,
+        sizeof(BOOL)
+    };
+
+    return PhSetWindowCompositionAttribute(WindowHandle, &attribute);
+}
+
+/**
+ * Queries the persisted "Animation effects" preference from the registry.
+ *
+ * \return TRUE if animations are enabled (or the preference could not be read),
+ * FALSE if animations are disabled.
+ * \remarks This reads the per-user UserPreferencesMask value (byte 4, bit 0x02),
+ * which backs SPI_GETCLIENTAREAANIMATION. It reflects the persisted setting rather
+ * than the live session value and is unaffected by SystemParametersInfo hooks.
+ */
+BOOLEAN PhGetSystemAnimationsEnabledRegistry(
+    VOID
+    )
+{
+    BOOLEAN enabled = TRUE;
+    HANDLE keyHandle;
+    PKEY_VALUE_PARTIAL_INFORMATION info;
+
+    if (NT_SUCCESS(PhOpenKeyZ(
+        &keyHandle,
+        KEY_QUERY_VALUE,
+        PH_KEY_CURRENT_USER,
+        L"Control Panel\\Desktop",
+        0
+        )))
+    {
+        if (NT_SUCCESS(PhQueryValueKeyZ(
+            keyHandle,
+            L"UserPreferencesMask",
+            KeyValuePartialInformation,
+            &info
+            )))
+        {
+            if (info->Type == REG_BINARY && info->DataLength > 4)
+                enabled = !!(info->Data[4] & 0x02);
+
+            PhFree(info);
+        }
+
+        NtClose(keyHandle);
+    }
+
+    return enabled;
 }
 
 HCURSOR PhLoadArrowCursor(
@@ -8495,11 +8690,21 @@ CleanupExit:
     return NULL;
 }
 
+#ifndef PHLIB_PAINT_BUFFER
+static VOID NTAPI PhpBufferedPaintUxThemeFlsCallback(
+    _In_opt_ PVOID Value
+    )
+{
+    if (Value)
+        BufferedPaintUnInit();
+}
+#endif
+
 /**
- * Initializes UxTheme buffered painting and allocates the process-wide FLS
- * index used by the custom buffered paint cache.
+ * Initializes UxTheme buffered painting on the calling thread. FLS indices
+ * are allocated once per process; their callbacks release thread state.
  *
- * \return TRUE on success. Safe to call multiple times.
+ * \return TRUE on success. Safe to call multiple times on a thread.
  */
 BOOLEAN PhBufferedPaintInit(
     VOID
@@ -8507,40 +8712,52 @@ BOOLEAN PhBufferedPaintInit(
 {
     if (PhBeginInitOnce(&PhpBufferedPaintInitOnce))
     {
-        PhpBufferedPaintUxThemeInitialized = HR_SUCCESS(BufferedPaintInit());
-#ifdef PHLIB_PAINT_BUFFER
+#ifndef PHLIB_PAINT_BUFFER
+        PhpBufferedPaintUxThemeFlsIndex = FlsAlloc(PhpBufferedPaintUxThemeFlsCallback);
+#else
         PhBufferedPaintFlsIndex = FlsAlloc(PhFreeBufferedPaintCache);
 #endif
         PhEndInitOnce(&PhpBufferedPaintInitOnce);
     }
 
 #ifndef PHLIB_PAINT_BUFFER
-    return PhpBufferedPaintUxThemeInitialized;
+    if (PhpBufferedPaintUxThemeFlsIndex == FLS_OUT_OF_INDEXES)
+        return FALSE;
+
+    if (FlsGetValue(PhpBufferedPaintUxThemeFlsIndex))
+        return TRUE;
+
+    if (!HR_SUCCESS(BufferedPaintInit()))
+        return FALSE;
+
+    if (!FlsSetValue(PhpBufferedPaintUxThemeFlsIndex, (PVOID)1))
+    {
+        BufferedPaintUnInit();
+        return FALSE;
+    }
+
+    return TRUE;
 #else
     return PhBufferedPaintFlsIndex != FLS_OUT_OF_INDEXES;
 #endif
 }
 
 /**
- * Frees the FLS index and all per-thread cache slots still alive, then
- * uninitializes UxTheme buffered painting. Call from DLL_PROCESS_DETACH or
- * application shutdown.
+ * Uninitializes UxTheme buffered painting on the calling thread. Other
+ * threads retain their state until they call this function or exit.
  */
 VOID PhBufferedPaintUnInit(
     VOID
     )
 {
-    if (PhBufferedPaintFlsIndex != FLS_OUT_OF_INDEXES)
+#ifndef PHLIB_PAINT_BUFFER
+    if (PhpBufferedPaintUxThemeFlsIndex != FLS_OUT_OF_INDEXES &&
+        FlsGetValue(PhpBufferedPaintUxThemeFlsIndex))
     {
-        FlsFree(PhBufferedPaintFlsIndex);
-        PhBufferedPaintFlsIndex = FLS_OUT_OF_INDEXES;
+        if (FlsSetValue(PhpBufferedPaintUxThemeFlsIndex, NULL))
+            BufferedPaintUnInit();
     }
-
-    if (PhpBufferedPaintUxThemeInitialized)
-    {
-        BufferedPaintUnInit();
-        PhpBufferedPaintUxThemeInitialized = FALSE;
-    }
+#endif
 }
 
 /**
@@ -8583,12 +8800,30 @@ BOOLEAN PhBeginBufferedPaint(
     {
         HPAINTBUFFER paintBuffer;
         HDC paintHdc;
+        BP_PAINTPARAMS paintParams;
+        PBP_PAINTPARAMS paintParamsPointer = NULL;
+
+        if (PaintParams)
+        {
+            memset(&paintParams, 0, sizeof(paintParams));
+            paintParams.cbSize = sizeof(paintParams);
+            paintParams.dwFlags = PaintParams->Flags;
+            paintParams.prcExclude = (RECT*)PaintParams->ExcludeRect;
+
+            if (PaintParams->BlendFunction)
+                paintParams.pBlendFunction = (BLENDFUNCTION*)PaintParams->BlendFunction;
+
+            paintParamsPointer = &paintParams;
+        }
+
+        if (!PhBufferedPaintInit())
+            return FALSE;
 
         if (!(paintBuffer = BeginBufferedPaint(
             TargetHdc,
             TargetRect,
             (BP_BUFFERFORMAT)Format,
-            (PBP_PAINTPARAMS)PaintParams,
+            paintParamsPointer,
             &paintHdc
             )))
         {

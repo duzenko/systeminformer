@@ -10,16 +10,20 @@
  */
 
 #include <ph.h>
+#include <utility>
+#include <cstddef>
 #include <guisup.h>
 #include <mapldr.h>
 
-typedef HRESULT (WINAPI *PGET_THEME_DEFAULTS)(
+typedef _Function_class_(GET_THEME_DEFAULTS)
+HRESULT WINAPI GET_THEME_DEFAULTS(
     _In_ PCWSTR ThemeFileName,
     _Out_writes_(ColorNameLength) PWSTR ColorName,
     _In_ ULONG ColorNameLength,
     _Out_writes_(SizeNameLength) PWSTR SizeName,
     _In_ ULONG SizeNameLength
     );
+typedef GET_THEME_DEFAULTS* PGET_THEME_DEFAULTS;
 
 struct _PH_THEME_FILE
 {
@@ -31,10 +35,10 @@ struct _PH_THEME_FILE
     CHAR End[3];
 };
 
-static_assert(FIELD_OFFSET(PH_THEME_FILE, SharedSectionView) == 8);
-static_assert(FIELD_OFFSET(PH_THEME_FILE, NonSharedSectionView) == (sizeof(PVOID) == 8 ? 24 : 16));
-static_assert(FIELD_OFFSET(PH_THEME_FILE, End) == (sizeof(PVOID) == 8 ? 40 : 24));
-static_assert(sizeof(PH_THEME_FILE) == (sizeof(PVOID) == 8 ? 48 : 28));
+static_assert(std::cmp_equal(offsetof(PH_THEME_FILE, SharedSectionView), 8));
+static_assert(std::cmp_equal(offsetof(PH_THEME_FILE, NonSharedSectionView), (std::cmp_equal(sizeof(PVOID), 8) ? 24 : 16)));
+static_assert(std::cmp_equal(offsetof(PH_THEME_FILE, End), (std::cmp_equal(sizeof(PVOID), 8) ? 40 : 24)));
+static_assert(std::cmp_equal(sizeof(PH_THEME_FILE), (std::cmp_equal(sizeof(PVOID), 8) ? 48 : 28)));
 
 static PGET_THEME_DEFAULTS PhpGetThemeDefaults = nullptr;
 static decltype(&LoaderLoadTheme) PhpLoaderLoadTheme = nullptr;
@@ -162,7 +166,7 @@ HRESULT NTAPI PhLoadThemeFile(
 
     if (!themeFile->SharedSectionView)
     {
-        result = HRESULT_FROM_WIN32(GetLastError());
+        result = HRESULT_FROM_WIN32(PhGetLastError());
         PhUnloadThemeFile(themeFile);
         return result;
     }
@@ -177,7 +181,7 @@ HRESULT NTAPI PhLoadThemeFile(
 
     if (!themeFile->NonSharedSectionView)
     {
-        result = HRESULT_FROM_WIN32(GetLastError());
+        result = HRESULT_FROM_WIN32(PhGetLastError());
         PhUnloadThemeFile(themeFile);
         return result;
     }

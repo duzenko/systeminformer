@@ -215,6 +215,42 @@ namespace CustomBuildTool
             return Win32.CreateProcess(file, Arguments, out OutputString, false, RedirectOutput);
         }
 
+        private static string MsbuildMultiThreadedSwitch;
+
+        /// <summary>
+        /// Returns the MSBuild multithreaded switch ("-mt ") when the resolved MSBuild supports it (version 18 or later),
+        /// otherwise an empty string. Older MSBuild versions fail with MSB1001 (Unknown switch) when passed -mt.
+        /// </summary>
+        /// <param name="Flags">The build flags used to resolve the MSBuild executable.</param>
+        /// <returns>"-mt " or an empty string.</returns>
+        public static string GetMsbuildMultiThreadedSwitch(BuildFlags Flags)
+        {
+            if (MsbuildMultiThreadedSwitch != null)
+                return MsbuildMultiThreadedSwitch;
+
+            string result = string.Empty;
+
+            try
+            {
+                string file = GetMsbuildFilePath(Flags, RuntimeInformation.ProcessArchitecture);
+
+                if (!string.IsNullOrWhiteSpace(file) && File.Exists(file))
+                {
+                    var version = System.Diagnostics.FileVersionInfo.GetVersionInfo(file);
+
+                    if (version.FileMajorPart >= 18)
+                        result = "-mt ";
+                }
+            }
+            catch (Exception)
+            {
+                result = string.Empty;
+            }
+
+            MsbuildMultiThreadedSwitch = result;
+            return result;
+        }
+
         /// <summary>
         /// Executes a command using the vswhere utility and returns the trimmed output as a string.
         /// </summary>
@@ -242,8 +278,8 @@ namespace CustomBuildTool
         /// <summary>
         /// Attempts to set the current working directory to the nearest parent directory containing the specified file.
         /// </summary>
-        /// <remarks>If the specified file is found in a parent directory, the current working directory
-        /// is changed to that directory. If the file is not found or an error occurs, the current directory remains
+        /// <remarks>The search starts at the current directory, then falls back to the directory of this
+        /// executable. If the file is not found or an error occurs, the current directory remains
         /// unchanged and the method returns false.</remarks>
         /// <param name="FileName">The name of the file to search for in parent directories. Cannot be null or empty.</param>
         /// <returns>true if the current directory contains the specified file after the operation; otherwise, false.</returns>
@@ -251,16 +287,20 @@ namespace CustomBuildTool
         {
             try
             {
-                DirectoryInfo info = new DirectoryInfo(".");
+                string[] searchRoots = [Environment.CurrentDirectory, Path.GetDirectoryName(Environment.ProcessPath)];
 
-                while (info.Parent?.Parent != null)
+                foreach (string searchRoot in searchRoots)
                 {
-                    info = info.Parent;
+                    if (string.IsNullOrWhiteSpace(searchRoot))
+                        continue;
 
-                    if (File.Exists($"{info.FullName}\\{FileName}"))
+                    for (DirectoryInfo info = new DirectoryInfo(searchRoot); info != null; info = info.Parent)
                     {
-                        Directory.SetCurrentDirectory(info.FullName);
-                        break;
+                        if (File.Exists($"{info.FullName}\\{FileName}"))
+                        {
+                            Directory.SetCurrentDirectory(info.FullName);
+                            return true;
+                        }
                     }
                 }
             }
@@ -530,7 +570,7 @@ namespace CustomBuildTool
             if (string.IsNullOrWhiteSpace(DirectoryPath))
                 return null;
 
-            if (!Directory.Exists($"{DirectoryPath}\\.git"))
+            if (!Path.Exists($"{DirectoryPath}\\.git"))
                 return null;
 
             return $"--git-dir=\"{DirectoryPath}\\.git\" --work-tree=\"{DirectoryPath}\" ";
@@ -957,6 +997,7 @@ namespace CustomBuildTool
             }
 
             string vsDevCmd = Path.Join([instance.Path, "Common7\\Tools\\VsDevCmd.bat"]);
+            string hostArch = GetVsDevCmdHostArch(instance.Path);
             string arch = null;
 
             if (!File.Exists(vsDevCmd))
@@ -988,7 +1029,9 @@ namespace CustomBuildTool
                 "\"",
                 " -arch=",
                 arch,
-                " -host_arch=amd64 && ",
+                " -host_arch=",
+                hostArch,
+                " && ",
                 QuoteCmdArgument(cmakeFile),
                 " ",
                 string.Join(" ", arguments.Select(QuoteCmdArgument)),
@@ -1002,6 +1045,34 @@ namespace CustomBuildTool
                 false,
                 false
                 );
+        }
+
+        /// <summary>
+        /// Determines the VsDevCmd host architecture to use for the current machine.
+        /// </summary>
+        /// <remarks>ARM64 machines use the ARM64-hosted toolset when Visual Studio has it installed
+        /// (VC\Tools\MSVC\&lt;version&gt;\bin\Hostarm64). Otherwise the x64-hosted toolset is used, which
+        /// runs under emulation on ARM64. The OS architecture is checked rather than the process architecture
+        /// so an emulated build tool still selects the native toolset.</remarks>
+        /// <param name="InstallPath">The Visual Studio installation path.</param>
+        /// <returns>The VsDevCmd -host_arch value: "arm64" or "amd64".</returns>
+        private static string GetVsDevCmdHostArch(string InstallPath)
+        {
+            if (RuntimeInformation.OSArchitecture is not Architecture.Arm64)
+                return "amd64";
+
+            string msvcRoot = Path.Join([InstallPath, "VC\\Tools\\MSVC"]);
+
+            if (Directory.Exists(msvcRoot))
+            {
+                foreach (string toolsetPath in Directory.EnumerateDirectories(msvcRoot))
+                {
+                    if (Directory.Exists(Path.Join([toolsetPath, "bin\\Hostarm64"])))
+                        return "arm64";
+                }
+            }
+
+            return "amd64";
         }
 
         /// <summary>
@@ -3172,7 +3243,7 @@ namespace CustomBuildTool
     public sealed unsafe class SecureBuffer : IDisposable
     {
         private IntPtr _buffer;
-        private nuint _regionSize;
+        private readonly nuint _regionSize;
         private readonly int _length;
 
         // NTSTATUS Constants

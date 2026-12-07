@@ -552,8 +552,8 @@ END_SORT_FUNCTION
 BEGIN_SORT_FUNCTION(State)
 {
     // For TCP, treat "Bound" state (listening sockets) specially - always sort them last
-    BOOLEAN isBound1 = (networkItem1->ProtocolType == PH_PROTOCOL_TYPE_TCP && networkItem1->State == MIB_TCP_STATE_RESERVED);
-    BOOLEAN isBound2 = (networkItem2->ProtocolType == PH_PROTOCOL_TYPE_TCP && networkItem2->State == MIB_TCP_STATE_RESERVED);
+    BOOLEAN isBound1 = (FlagOn(networkItem1->ProtocolType, PH_PROTOCOL_TYPE_TCP) && networkItem1->State == MIB_TCP_STATE_RESERVED);
+    BOOLEAN isBound2 = (FlagOn(networkItem2->ProtocolType, PH_PROTOCOL_TYPE_TCP) && networkItem2->State == MIB_TCP_STATE_RESERVED);
 
     if (isBound1 && !isBound2)
     {
@@ -877,7 +877,7 @@ BOOLEAN NTAPI PhpNetworkTreeNewCallback(
             switch (keyEvent->VirtualKey)
             {
             case 'C':
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                     SendMessage(PhMainWndHandle, WM_COMMAND, ID_NETWORK_COPY, 0);
                 break;
             case VK_RETURN:
@@ -1113,7 +1113,7 @@ VOID PhInvalidateAllNetworkNodes(
         PhInvalidateTreeNewNode(&node->Node, TN_CACHE_COLOR);
     }
 
-    InvalidateRect(NetworkTreeListHandle, NULL, FALSE);
+    PhInvalidateRect(NetworkTreeListHandle, NULL, FALSE);
 }
 
 VOID PhInvalidateAllNetworkNodesHostnames(

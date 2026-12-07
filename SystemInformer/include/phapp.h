@@ -264,6 +264,7 @@ typedef struct _PH_LOG_ENTRY
         {
             PPH_STRING Name;
             PPH_STRING DisplayName;
+            PPH_STRING FileVersion;
         } Service;
         struct
         {
@@ -299,7 +300,8 @@ VOID PhLogProcessEntry(
 VOID PhLogServiceEntry(
     _In_ UCHAR Type,
     _In_ PPH_STRING Name,
-    _In_ PPH_STRING DisplayName
+    _In_ PPH_STRING DisplayName,
+    _In_opt_ PPH_STRING FileName
     );
 
 VOID PhLogDeviceEntry(
@@ -457,7 +459,7 @@ NTSTATUS
 NTAPI
 PhSetProcessItemPriorityBoost(
     _In_ PPH_PROCESS_ITEM ProcessItem,
-    _In_ BOOLEAN PriorityBoost
+    _In_ BOOLEAN DisablePriorityBoost
     );
 
 PHAPPAPI
@@ -604,10 +606,12 @@ typedef struct _PH_ZOMBIE_PROCESS_ENTRY
     BOOLEAN HasHandleCount;
 } PH_ZOMBIE_PROCESS_ENTRY, *PPH_ZOMBIE_PROCESS_ENTRY;
 
-typedef BOOLEAN (NTAPI *PPH_ENUM_ZOMBIE_PROCESSES_CALLBACK)(
+typedef _Function_class_(PH_ENUM_ZOMBIE_PROCESSES_CALLBACK)
+BOOLEAN NTAPI PH_ENUM_ZOMBIE_PROCESSES_CALLBACK(
     _In_ PPH_ZOMBIE_PROCESS_ENTRY Process,
     _In_opt_ PVOID Context
     );
+typedef PH_ENUM_ZOMBIE_PROCESSES_CALLBACK* PPH_ENUM_ZOMBIE_PROCESSES_CALLBACK;
 
 PHAPPAPI
 NTSTATUS
@@ -1217,13 +1221,42 @@ VOID PhShowThreadContextDialog(
     _In_ HANDLE ThreadId
     );
 
+typedef struct _PH_THREAD_FRAME_CONTEXT
+{
+    ULONG Index;
+    USHORT Machine;
+    PVOID ContextRecord;
+} PH_THREAD_FRAME_CONTEXT, *PPH_THREAD_FRAME_CONTEXT;
+
 VOID PhShowThreadFrameContextDialog(
     _In_ HWND ParentWindowHandle,
     _In_ HANDLE ProcessId,
     _In_ HANDLE ThreadId,
     _In_ USHORT Machine,
     _In_ PVOID FrameContext,
-    _In_opt_ PCWSTR FrameTitle
+    _In_opt_ PCWSTR FrameTitle,
+    _In_reads_(PriorFrameCount) PPH_THREAD_FRAME_CONTEXT PriorFrames,
+    _In_ ULONG PriorFrameCount
+    );
+
+VOID PhShowThreadShadowStack(
+    _In_ HWND ParentWindowHandle,
+    _In_ HANDLE ProcessId,
+    _In_ HANDLE ThreadId,
+    _In_ PPH_SYMBOL_PROVIDER SymbolProvider
+    );
+
+// thrdshstk
+
+VOID PhShowThreadShadowStackDialog(
+    _In_ HWND ParentWindowHandle,
+    _In_ HANDLE ProcessId,
+    _In_ HANDLE ThreadId,
+    _In_ PPH_SYMBOL_PROVIDER SymbolProvider,
+    _In_ ULONG64 ShadowStackPointer,
+    _In_ ULONG64 CetUMsr,
+    _In_reads_opt_(Count) PULONG64 Entries,
+    _In_ ULONG Count
     );
 
 VOID PhShowSymbolsDialog(

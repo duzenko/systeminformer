@@ -12,6 +12,7 @@
 
 #include <phapp.h>
 #include <mainwnd.h>
+#include <sysinfo.h>
 #include <procprv.h>
 
 #include <cpysave.h>
@@ -265,7 +266,7 @@ LRESULT CALLBACK PhMwpWndProc(
         break;
     case WM_DPICHANGED:
         {
-            PhMwpOnDpiChanged(WindowHandle, LOWORD(wParam));
+            PhMwpOnDpiChanged(WindowHandle, LOWORD(wParam), (PRECT)lParam);
         }
         break;
     case WM_NCPAINT:
@@ -589,7 +590,7 @@ VOID PhMwpInitializeControls(
     PH_TREENEW_CREATEPARAMS treelistCreateParams = { sizeof(PH_TREENEW_CREATEPARAMS) };
 
     thinRows = PhGetIntegerSetting(SETTING_THIN_ROWS) ? TN_STYLE_THIN_ROWS : 0;
-    treelistBorder = (PhGetIntegerSetting(SETTING_TREE_LIST_BORDER_ENABLE) && !PhEnableThemeSupport) ? WS_BORDER : 0;
+    treelistBorder = PhGetIntegerSetting(SETTING_TREE_LIST_BORDER_ENABLE) ? WS_BORDER : 0;
     treelistCustomColors = PhGetIntegerSetting(SETTING_TREE_LIST_CUSTOM_COLORS_ENABLE) ? TN_STYLE_CUSTOM_COLORS : 0;
     treelistCustomHeaderDraw = PhGetIntegerSetting(SETTING_TREE_LIST_ENABLE_HEADER_TOTALS) ? TN_STYLE_CUSTOM_HEADERDRAW : 0;
     treelistCustomDragReorder = PhGetIntegerSetting(SETTING_TREE_LIST_ENABLE_DRAG_REORDER) ? TN_STYLE_DRAG_REORDER_ROWS : 0;
@@ -870,7 +871,10 @@ VOID PhMwpOnSettingChange(
         // The user toggled the Windows light/dark preference. In Automatic mode
         // re-theme all open windows live to match.
         if (PhEnableThemeSupport && PhGetIntegerSetting(SETTING_THEME_MODE) == PhThemeModeAutomatic)
+        {
             PhApplyThemeMode(PhThemeModeAutomatic, WindowHandle);
+            PhSiNotifyChangeSettings();
+        }
     }
 
     //if (Action == SPI_SETNONCLIENTMETRICS && Metric && PhEqualStringZ(Metric, L"WindowMetrics", TRUE))
@@ -1428,6 +1432,14 @@ VOID PhMwpOnCommand(
     case ID_VIEW_EXPANDALL:
         {
             PhExpandAllProcessNodes(TRUE);
+        }
+        break;
+    case ID_VIEW_COLLAPSEALLONSTART:
+        {
+            PhSetIntegerSetting(
+                SETTING_PROCESS_TREE_COLLAPSE_ON_START,
+                !PhGetIntegerSetting(SETTING_PROCESS_TREE_COLLAPSE_ON_START)
+                );
         }
         break;
     case ID_VIEW_HIDEPROCESSESFROMOTHERUSERS:
@@ -3099,11 +3111,14 @@ VOID PhMwpOnDeviceChanged(
  * Handles the DPI change event for the specified window.
  *
  * \param WindowHandle Handle to the window whose DPI has changed.
- * \param WindowDpi The new DPI value for the window.
+ * \param WindowDpi The new DPI value for the window, or zero to query the current DPI.
+ * \param SuggestedRect The suggested window rectangle, or NULL when the message was sent
+ * to refresh the window metrics (e.g. by a plugin) rather than by the system.
  */
 VOID PhMwpOnDpiChanged(
     _In_ HWND WindowHandle,
-    _In_ LONG WindowDpi
+    _In_ LONG WindowDpi,
+    _In_opt_ PRECT SuggestedRect
     )
 {
     PhMwpInitializeMetrics(WindowHandle, WindowDpi);
@@ -3133,7 +3148,20 @@ VOID PhMwpOnDpiChanged(
         PhInvokeCallback(PhGetGeneralCallback(GeneralCallbackWindowNotifyEvent), &message);
     }
 
-    InvalidateRect(WindowHandle, NULL, TRUE);
+    if (SuggestedRect)
+    {
+        SetWindowPos(
+            WindowHandle,
+            NULL,
+            SuggestedRect->left,
+            SuggestedRect->top,
+            SuggestedRect->right - SuggestedRect->left,
+            SuggestedRect->bottom - SuggestedRect->top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW
+            );
+    }
+
+    RedrawWindow(WindowHandle, NULL, NULL, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
 }
 
 /**
@@ -3276,8 +3304,8 @@ LRESULT PhMwpOnUserMessage(
         break;
     case WM_PH_INVOKE:
         {
-            PhProcessInvokeQueue();
             InterlockedExchange(&PhMainThreadInvokePending, 0);
+            PhProcessInvokeQueue();
         }
         break;
     case WM_PH_UPDATE_FONT:
@@ -3577,42 +3605,6 @@ BOOLEAN PhMwpExecuteComputerCommand(
 }
 
 /**
- * Determines whether the specified window is overlapped by other windows.
- *
- * \param WindowHandle Handle to the window to check for overlap.
- * \return TRUE if the window is overlapped by other windows; FALSE otherwise.
- */
-BOOLEAN PhMwpIsWindowOverlapped(
-    _In_ HWND WindowHandle
-    )
-{
-    RECT rectThisWindow = { 0 };
-    RECT rectOtherWindow = { 0 };
-    RECT rectIntersection = { 0 };
-    HWND windowHandle = WindowHandle;
-
-    if (!PhGetWindowRect(WindowHandle, &rectThisWindow))
-        return FALSE;
-
-    while ((windowHandle = GetWindow(windowHandle, GW_HWNDPREV)) && windowHandle != WindowHandle)
-    {
-        if (!(PhGetWindowStyle(windowHandle) & WS_VISIBLE))
-            continue;
-
-        if (!PhGetWindowRect(windowHandle, &rectOtherWindow))
-            continue;
-
-        if (!(PhGetWindowStyleEx(windowHandle) & WS_EX_TOPMOST) &&
-            PhIntersectRect(&rectIntersection, &rectThisWindow, &rectOtherWindow))
-        {
-            return TRUE;
-        }
-    }
-
-    return FALSE;
-}
-
-/**
  * Activates the specified window.
  *
  * \param WindowHandle Handle to the window to be activated.
@@ -3630,7 +3622,7 @@ VOID PhMwpActivateWindow(
     }
     else if (IsWindowVisible(WindowHandle))
     {
-        if (Toggle && !PhMwpIsWindowOverlapped(WindowHandle))
+        if (Toggle && !PhIsWindowOverlapped(WindowHandle))
             ShowWindow(WindowHandle, SW_HIDE);
         else
             SetForegroundWindow(WindowHandle);
@@ -5713,7 +5705,8 @@ NTSTATUS PhInvokeOnMainThread(
     // still ensuring the queue is processed (one message drains all items).
     if (InterlockedCompareExchange(&PhMainThreadInvokePending, 1, 0) == 0)
     {
-        PostMessage(PhMainWndHandle, WM_PH_INVOKE, 0, 0);
+        if (!PostMessage(PhMainWndHandle, WM_PH_INVOKE, 0, 0))
+            InterlockedExchange(&PhMainThreadInvokePending, 0);
     }
 
     return STATUS_SUCCESS;
@@ -5730,9 +5723,21 @@ VOID PhProcessInvokeQueue(
     )
 {
     PSLIST_ENTRY listEntry;
+    PSLIST_ENTRY nextEntry;
+    PSLIST_ENTRY orderedEntries = NULL;
     PPH_INVOKE_ENTRY entry;
 
     listEntry = RtlInterlockedFlushSList(&PhMainThreadInvokeQueue);
+
+    while (listEntry)
+    {
+        nextEntry = listEntry->Next;
+        listEntry->Next = orderedEntries;
+        orderedEntries = listEntry;
+        listEntry = nextEntry;
+    }
+
+    listEntry = orderedEntries;
 
     while (listEntry)
     {
@@ -5779,7 +5784,9 @@ PVOID PhPluginInvokeWindowCallback(
     {
     case PH_MAINWINDOW_CALLBACK_TYPE_DESTROY:
         {
-            SendMessage(PhMainWndHandle, WM_PH_DESTROY, 0, 0);
+            // Posted so callers running inside a child window's callback (e.g. the process
+            // treenew context menu) unwind before DestroyWindow frees that window's state.
+            PostMessage(PhMainWndHandle, WM_PH_DESTROY, 0, 0);
         }
         break;
     case PH_MAINWINDOW_CALLBACK_TYPE_SHOW_PROPERTIES:

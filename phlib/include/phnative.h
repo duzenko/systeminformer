@@ -92,7 +92,8 @@ typedef struct _PH_TOKEN_ATTRIBUTES
     {
         ULONG Elevated : 1;
         ULONG ElevationType : 2;
-        ULONG SpareBits : 29;
+        ULONG TamperProtected : 1;
+        ULONG SpareBits : 28;
     };
     ULONG Spare;
     PSID TokenSid;
@@ -343,6 +344,25 @@ NTAPI
 PhGetThreadXStateFeatures(
     _In_ HANDLE ThreadHandle,
     _Out_ PULONG64 FeatureMask
+    );
+
+// IA32_U_CET MSR bits.
+#define PH_CET_U_SH_STK_EN 0x1
+#define PH_CET_U_WR_SHSTK_EN 0x2
+#define PH_CET_U_ENDBR_EN 0x4
+#define PH_CET_U_LEG_IW_EN 0x8
+#define PH_CET_U_NO_TRACK_EN 0x10
+#define PH_CET_U_SUPPRESS_DIS 0x20
+#define PH_CET_U_SUPPRESS 0x400
+#define PH_CET_U_TRACKER 0x800
+#define PH_CET_U_LEG_BITMAP_BASE_MASK 0xFFFFFFFFFFFFF000ULL
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhGetThreadCetUserState(
+    _In_ HANDLE ThreadHandle,
+    _Out_ PXSAVE_CET_U_FORMAT CetUserState
     );
 
 #if defined(_ARM64_)
@@ -1528,6 +1548,14 @@ PhGetTokenIsAppContainer(
 PHLIBAPI
 NTSTATUS
 NTAPI
+PhGetTokenIsTamperProtected(
+    _In_ HANDLE TokenHandle,
+    _Out_ PBOOLEAN IsTamperProtected
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
 PhGetTokenAppContainerNumber(
     _In_ HANDLE TokenHandle,
     _Out_ PULONG AppContainerNumber
@@ -1652,6 +1680,30 @@ NTAPI
 PhGetTokenAppContainerSid(
     _In_ HANDLE TokenHandle,
     _Out_ PPH_TOKEN_APPCONTAINER AppContainerSid
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhGetTokenAppIdentitySid(
+    _In_ HANDLE TokenHandle,
+    _Out_ PPH_TOKEN_APPCONTAINER AppIdentitySid
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhGetTokenAppInstanceSid(
+    _In_ HANDLE TokenHandle,
+    _Out_ PPH_TOKEN_APPCONTAINER AppInstanceSid
+    );
+
+PHLIBAPI
+NTSTATUS
+NTAPI
+PhGetTokenAppSuiteSid(
+    _In_ HANDLE TokenHandle,
+    _Out_ PPH_TOKEN_APPCONTAINER AppSuiteSid
     );
 
 PHLIBAPI
@@ -2448,7 +2500,7 @@ PhMakeSelfRelativeSD(
     }
 
     if (Owner)
-        OwnerLength = ALIGN_UP_BY(RtlLengthSid(Owner), sizeof(ULONG));
+        OwnerLength = ALIGN_UP_BY(PhLengthSid((PCSID)Owner), sizeof(ULONG));
     else
         OwnerLength = 0;
 
@@ -2498,7 +2550,7 @@ PhMakeSelfRelativeSD(
     }
 
     if (Group)
-        GroupLength = ALIGN_UP_BY(RtlLengthSid(Group), sizeof(ULONG));
+        GroupLength = ALIGN_UP_BY(PhLengthSid((PCSID)Group), sizeof(ULONG));
     else
         GroupLength = 0;
 
@@ -2548,7 +2600,6 @@ PhMakeSelfRelativeSD(
         return STATUS_INVALID_PARAMETER;
 
     RtlZeroMemory(RelativeSd, RequiredLength);
-
     RelativeSd->Revision = AbsoluteSd->Revision;
     RelativeSd->Sbz1 = AbsoluteSd->Sbz1;
     RelativeSd->Control = Control | SE_SELF_RELATIVE;
@@ -2578,21 +2629,21 @@ PhMakeSelfRelativeSD(
     if (SaclLength)
     {
         RtlMoveMemory(Current, Sacl, SaclLength);
-        RelativeSd->Sacl = (ULONG)PtrToUlong(PTR_SUB_OFFSET(Current, RelativeSd));
+        RelativeSd->Sacl = PtrToUlong(PTR_SUB_OFFSET(Current, RelativeSd));
         Current += SaclLength;
     }
 
     if (OwnerLength)
     {
         RtlMoveMemory(Current, Owner, OwnerLength);
-        RelativeSd->Owner = (ULONG)PtrToUlong(PTR_SUB_OFFSET(Current, RelativeSd));
+        RelativeSd->Owner = PtrToUlong(PTR_SUB_OFFSET(Current, RelativeSd));
         Current += OwnerLength;
     }
 
     if (GroupLength)
     {
         RtlMoveMemory(Current, Group, GroupLength);
-        RelativeSd->Group = (ULONG)PtrToUlong(PTR_SUB_OFFSET(Current, RelativeSd));
+        RelativeSd->Group = PtrToUlong(PTR_SUB_OFFSET(Current, RelativeSd));
     }
 
     return STATUS_SUCCESS;
@@ -6754,7 +6805,7 @@ PHLIBAPI
 NTSTATUS
 NTAPI
 PhSetThreadBasePriorityClientId(
-    _In_ CLIENT_ID ClientId,
+    _In_ PCLIENT_ID ClientId,
     _In_ KPRIORITY Increment
     );
 
@@ -7804,12 +7855,14 @@ PhIsAppExecutionAliasTarget(
     _In_ PPH_STRING FileName
     );
 
-typedef BOOLEAN (NTAPI *PPH_ENUM_PROCESS_ENCLAVES_CALLBACK)(
+typedef _Function_class_(PH_ENUM_PROCESS_ENCLAVES_CALLBACK)
+BOOLEAN NTAPI PH_ENUM_PROCESS_ENCLAVES_CALLBACK(
     _In_ HANDLE ProcessHandle,
     _In_ PVOID EnclaveAddress,
     _In_ PLDR_SOFTWARE_ENCLAVE Enclave,
     _In_opt_ PVOID Context
     );
+typedef PH_ENUM_PROCESS_ENCLAVES_CALLBACK* PPH_ENUM_PROCESS_ENCLAVES_CALLBACK;
 
 PHLIBAPI
 NTSTATUS
@@ -7821,13 +7874,15 @@ PhEnumProcessEnclaves(
     _In_opt_ PVOID Context
     );
 
-typedef BOOLEAN (NTAPI *PPH_ENUM_PROCESS_ENCLAVE_MODULES_CALLBACK)(
+typedef _Function_class_(PH_ENUM_PROCESS_ENCLAVE_MODULES_CALLBACK)
+BOOLEAN NTAPI PH_ENUM_PROCESS_ENCLAVE_MODULES_CALLBACK(
     _In_ HANDLE ProcessHandle,
     _In_ PLDR_SOFTWARE_ENCLAVE Enclave,
     _In_ PVOID EntryAddress,
     _In_ PLDR_DATA_TABLE_ENTRY Entry,
     _In_opt_ PVOID Context
     );
+typedef PH_ENUM_PROCESS_ENCLAVE_MODULES_CALLBACK* PPH_ENUM_PROCESS_ENCLAVE_MODULES_CALLBACK;
 
 PHLIBAPI
 NTSTATUS
@@ -7900,7 +7955,7 @@ PhGetFileMotw(
 PHLIBAPI
 NTSTATUS
 NTAPI
-PhCreateWaitableTimer(
+PhCreateHighResolutionTimer(
     _Out_ PHANDLE TimerHandle,
     _In_ ACCESS_MASK DesiredAccess,
     _In_ TIMER_TYPE TimerType
@@ -7909,13 +7964,10 @@ PhCreateWaitableTimer(
 PHLIBAPI
 NTSTATUS
 NTAPI
-PhSetWaitableTimer(
+PhSetHighResolutionTimer(
     _In_ HANDLE TimerHandle,
     _In_ PLARGE_INTEGER DueTime,
-    _In_opt_ PLARGE_INTEGER Period,
-    _In_opt_ PTIMER_APC_ROUTINE TimerApcRoutine,
-    _In_opt_ PVOID TimerContext,
-    _In_ BOOLEAN ResumeTimer
+    _In_opt_ PLARGE_INTEGER Period
     );
 
 #define PH_WINDOW_TIMER_DEFAULT 0xF

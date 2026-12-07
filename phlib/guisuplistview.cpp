@@ -11,12 +11,36 @@
  */
 
 #include <ph.h>
+#include <utility>
 #include <guisup.h>
 #include <guisupview.h>
+#include <thirdparty.h>
 
 #include <commoncontrols.h>
 #include <wincodec.h>
 #include <uxtheme.h>
+
+/**
+ * Queries a list-view control for its IListView interface.
+ *
+ * \param ListViewHandle The list-view control.
+ * \return The interface, or NULL if unavailable. Release a returned interface when finished.
+ */
+IListView* PhGetListViewInterface(
+    _In_ HWND ListViewHandle
+    )
+{
+    IListView* listviewInterface = NULL;
+
+    SendMessage(
+        ListViewHandle,
+        LVM_QUERYINTERFACE,
+        reinterpret_cast<WPARAM>(&IID_IListView),
+        reinterpret_cast<LPARAM>(&listviewInterface)
+        );
+
+    return listviewInterface;
+}
 
 /**
  * Adds a column to a list-view control with DPI scaling applied to width.
@@ -47,7 +71,7 @@ LONG PhAddListViewColumnDpi(
     memset(&column, 0, sizeof(LVCOLUMN));
     column.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM | LVCF_ORDER;
     column.fmt = Format;
-    column.cx = WindowsVersion < WINDOWS_10 ? Width : PhScaleToDisplay(Width, ListViewDpi);
+    column.cx = std::cmp_less(WindowsVersion, WINDOWS_10) ? Width : PhScaleToDisplay(Width, ListViewDpi);
     column.pszText = const_cast<PWSTR>(Text);
     column.iSubItem = SubItemIndex;
     column.iOrder = DisplayIndex;
@@ -85,7 +109,7 @@ LONG PhAddIListViewColumnDpi(
     memset(&column, 0, sizeof(LVCOLUMN));
     column.mask = LVCF_FMT | LVCF_WIDTH | LVCF_TEXT | LVCF_SUBITEM | LVCF_ORDER;
     column.fmt = Format;
-    column.cx = WindowsVersion < WINDOWS_10 ? Width : PhScaleToDisplay(Width, ListViewDpi);
+    column.cx = std::cmp_less(WindowsVersion, WINDOWS_10) ? Width : PhScaleToDisplay(Width, ListViewDpi);
     column.pszText = const_cast<PWSTR>(Text);
     column.iSubItem = SubItemIndex;
     column.iOrder = DisplayIndex;
@@ -330,7 +354,7 @@ LONG PhFindIListViewItemByParam(
         ListView->GetHeaderControl(&windowHandle);
         windowHandle = GetParent(windowHandle);
         LONG index = PhFindListViewItemByParam(windowHandle, StartIndex, Param);
-        assert(index == foundIndex.iItem); // Items changed during enumeration. (dmex)
+        assert(std::cmp_equal(index, foundIndex.iItem)); // Items changed during enumeration. (dmex)
 #endif
 
         return foundIndex.iItem;
@@ -637,7 +661,7 @@ VOID PhRedrawListViewItems(
     ListView_RedrawItems(ListViewHandle, 0, INT_MAX);
     // Note: UpdateWindow() is a workaround for ListView_RedrawItems() failing to send LVN_GETDISPINFO
     // and fixes RedrawItems() graphical artifacts when the listview doesn't have foreground focus. (dmex)
-    UpdateWindow(ListViewHandle);
+    PhUpdateWindow(ListViewHandle);
 }
 
 /**
@@ -654,7 +678,7 @@ VOID PhRedrawIListViewItems(
     ListView->RedrawItems(0, INT_MAX);
     // Note: UpdateWindow() is a workaround for ListView_RedrawItems() failing to send LVN_GETDISPINFO
     // and fixes RedrawItems() graphical artifacts when the listview doesn't have foreground focus. (dmex)
-    UpdateWindow(ListViewHandle);
+    PhUpdateWindow(ListViewHandle);
 }
 
 /**
@@ -802,18 +826,7 @@ VOID PhSetStateAllListViewItems(
     _In_ ULONG Mask
     )
 {
-    LONG i;
-    LONG count;
-
-    count = ListView_GetItemCount(WindowHandle);
-
-    if (count <= 0)
-        return;
-
-    for (i = 0; i < count; i++)
-    {
-        ListView_SetItemState(WindowHandle, i, State, Mask);
-    }
+    ListView_SetItemState(WindowHandle, -1, State, Mask);
 }
 
 /**
@@ -835,7 +848,7 @@ PVOID PhGetSelectedListViewItemParam(
         LVNI_SELECTED
         );
 
-    if (index != INT_ERROR)
+    if (std::cmp_not_equal(index, INT_ERROR))
     {
         if (PhGetListViewItemParam(
             WindowHandle,
@@ -871,11 +884,11 @@ BOOLEAN PhGetSelectedListViewItemParams(
     PhInitializeArray(&array, sizeof(PVOID), 2);
     index = INT_ERROR;
 
-    while ((index = PhFindListViewItemByFlags(
+    while (std::cmp_not_equal((index = PhFindListViewItemByFlags(
         WindowHandle,
         index,
         LVNI_SELECTED
-        )) != INT_ERROR)
+        )), INT_ERROR))
     {
         if (PhGetListViewItemParam(WindowHandle, index, &param))
             PhAddItemArray(&array, &param);
@@ -883,7 +896,7 @@ BOOLEAN PhGetSelectedListViewItemParams(
 
     *NumberOfItems = static_cast<ULONG>(PhFinalArrayCount(&array));
 
-    if (*NumberOfItems == 0)
+    if (std::cmp_equal(*NumberOfItems, 0))
     {
         *Items = nullptr;
         PhDeleteArray(&array);
@@ -915,11 +928,11 @@ BOOLEAN PhGetSelectedIListViewItemParams(
     PhInitializeArray(&array, sizeof(PVOID), 2);
     index = INT_ERROR;
 
-    while ((index = PhFindIListViewItemByFlags(
+    while (std::cmp_not_equal((index = PhFindIListViewItemByFlags(
         ListView,
         index,
         LVNI_SELECTED
-        )) != INT_ERROR)
+        )), INT_ERROR))
     {
         if (PhGetIListViewItemParam(ListView, index, &param))
             PhAddItemArray(&array, &param);
@@ -927,7 +940,7 @@ BOOLEAN PhGetSelectedIListViewItemParams(
 
     *NumberOfItems = static_cast<ULONG>(PhFinalArrayCount(&array));
 
-    if (*NumberOfItems == 0)
+    if (std::cmp_equal(*NumberOfItems, 0))
     {
         *Items = nullptr;
         PhDeleteArray(&array);
@@ -992,7 +1005,9 @@ PPH_LISTVIEW_CONTEXT PhListView_Initialize(
 
     context = static_cast<PPH_LISTVIEW_CONTEXT>(PhAllocateZero(sizeof(PH_LISTVIEW_CONTEXT)));
     context->ListViewHandle = ListViewHandle;
-    context->ThreadId = UlongToHandle(GetWindowThreadProcessId(ListViewHandle, nullptr));
+    CLIENT_ID clientId;
+    if (NT_SUCCESS(PhGetWindowClientId(ListViewHandle, &clientId)))
+        context->ThreadId = clientId.UniqueThread;
 
     if (listviewInterface = PhGetListViewInterface(ListViewHandle))
     {
@@ -1044,7 +1059,7 @@ BOOLEAN PhListView_GetItemCount(
     {
         LONG count = ListView_GetItemCount(Context->ListViewHandle);
 
-        if (count != INT_ERROR)
+        if (std::cmp_not_equal(count, INT_ERROR))
         {
             *ItemCount = count;
             return TRUE;
@@ -1065,19 +1080,21 @@ BOOLEAN PhListView_GetItemCount(
 BOOLEAN PhListView_SetItemCount(
     _In_ PPH_LISTVIEW_CONTEXT Context,
     _In_ LONG ItemCount,
-    _In_ LV_LISTVIEW_SETITEMCOUNT_FLAGS Flags
+    _In_ ULONG Flags
     )
 {
+    LV_LISTVIEW_SETITEMCOUNT_FLAGS flags = static_cast<LV_LISTVIEW_SETITEMCOUNT_FLAGS>(Flags);
+
     if (Context->ListViewInterface && NtCurrentThreadId() == Context->ThreadId)
     {
-        if (HR_SUCCESS(Context->ListViewInterface->SetItemCount(ItemCount, Flags)))
+        if (HR_SUCCESS(Context->ListViewInterface->SetItemCount(ItemCount, flags)))
         {
             return TRUE;
         }
     }
     else
     {
-        if (ListView_SetItemCountEx(Context->ListViewHandle, ItemCount, Flags))
+        if (ListView_SetItemCountEx(Context->ListViewHandle, ItemCount, flags))
         {
             return TRUE;
         }
@@ -1307,7 +1324,7 @@ BOOLEAN PhListView_InsertItem(
     {
         index = ListView_InsertItem(Context->ListViewHandle, Item);
 
-        if (index == INT_ERROR)
+        if (std::cmp_equal(index, INT_ERROR))
             return FALSE;
     }
 
@@ -1345,7 +1362,7 @@ BOOLEAN PhListView_InsertGroup(
     {
         index = static_cast<LONG>(ListView_InsertGroup(Context->ListViewHandle, InsertAt, Group));
 
-        if (index == INT_ERROR)
+        if (std::cmp_equal(index, INT_ERROR))
             return FALSE;
     }
 
@@ -1904,7 +1921,7 @@ VOID PhListView_SetStateAllItems(
 
         if (HR_SUCCESS(Context->ListViewInterface->GetItemCount(&count)))
         {
-            for (i = 0; i < count; i++)
+            for (i = 0; std::cmp_less(i, count); i++)
             {
                 Context->ListViewInterface->SetItemState(i, 0, static_cast<LV_LISTVIEW_ITEM_STATE_FLAGS>(Mask), static_cast<LV_LISTVIEW_ITEM_STATE_FLAGS>(State));
             }
@@ -1937,7 +1954,7 @@ PVOID PhListView_GetSelectedItemParam(
             LVNI_SELECTED
             );
 
-        if (index != INT_ERROR)
+        if (std::cmp_not_equal(index, INT_ERROR))
         {
             if (PhGetIListViewItemParam(Context->ListViewInterface, index, &param))
                 return param;
@@ -1972,7 +1989,7 @@ BOOLEAN PhListView_GetSelectedCount(
     {
         LONG count = ListView_GetSelectedCount(Context->ListViewHandle);
         
-        if (count != INT_ERROR)
+        if (std::cmp_not_equal(count, INT_ERROR))
         {
             *SelectedCount = count;
             return TRUE;
@@ -2149,7 +2166,7 @@ BOOLEAN PhListView_IsItemVisible(
             return FALSE;
         
         // Check if the item rectangle intersects with the client area
-        *Visible = (itemRect.top < clientRect.bottom && itemRect.bottom > clientRect.top);
+        *Visible = (std::cmp_less(itemRect.top, clientRect.bottom) && std::cmp_greater(itemRect.bottom, clientRect.top));
         return TRUE;
     }
 }
@@ -2172,6 +2189,6 @@ BOOLEAN PhListView_HitTestSubItem(
     }
     else
     {
-        return ListView_SubItemHitTest(Context->ListViewHandle, HitTestInfo) != INT_ERROR;
+        return std::cmp_not_equal(ListView_SubItemHitTest(Context->ListViewHandle, HitTestInfo), INT_ERROR);
     }
 }

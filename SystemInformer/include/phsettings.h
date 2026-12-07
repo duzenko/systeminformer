@@ -188,7 +188,6 @@ EXT ULONG PhCsColorInheritHandles;
 EXT ULONG PhCsUseColorEfficiencyMode;
 EXT ULONG PhCsColorEfficiencyMode;
 EXT ULONG PhCsGraphShowText;
-EXT ULONG PhCsGraphColorMode;
 EXT ULONG PhCsColorCpuKernel;
 EXT ULONG PhCsColorCpuUser;
 EXT ULONG PhCsColorIoReadOther;
@@ -460,6 +459,7 @@ EXT ULONG PhCsProcessMonitorCacheLimit;
 #define SETTING_ENVIRONMENT_VARIABLES_LIST_VIEW_COLUMNS             L"EnvironmentVariablesListViewColumns"
 #define SETTING_PLUGIN_MANAGER_TREE_LIST_COLUMNS                    L"PluginManagerTreeListColumns"
 #define SETTING_PROCESS_SERVICE_LIST_VIEW_COLUMNS                   L"ProcessServiceListViewColumns"
+#define SETTING_PROCESS_TREE_COLLAPSE_ON_START                      L"ProcessTreeCollapseOnStart"
 #define SETTING_PROCESS_TREE_COLUMN_SET_CONFIG                      L"ProcessTreeColumnSetConfig"
 #define SETTING_PROCESS_TREE_LIST_COLUMNS                           L"ProcessTreeListColumns"
 #define SETTING_PROCESS_TREE_LIST_SORT                              L"ProcessTreeListSort"
@@ -535,6 +535,12 @@ EXT ULONG PhCsProcessMonitorCacheLimit;
 #define SETTING_THREAD_TREE_LIST_COLUMNS                            L"ThreadTreeListColumns"
 #define SETTING_THREAD_TREE_LIST_SORT                               L"ThreadTreeListSort"
 #define SETTING_THREAD_TREE_LIST_FLAGS                              L"ThreadTreeListFlags"
+#define SETTING_THREAD_CONTEXT_WINDOW_POSITION                      L"ThreadContextWindowPosition"
+#define SETTING_THREAD_CONTEXT_WINDOW_SIZE                          L"ThreadContextWindowSize"
+#define SETTING_THREAD_CONTEXT_LISTVIEW_COLUMNS                     L"ThreadContextListViewColumns"
+#define SETTING_THREAD_SHADOW_STACK_WINDOW_POSITION                 L"ThreadShadowStackWindowPosition"
+#define SETTING_THREAD_SHADOW_STACK_WINDOW_SIZE                     L"ThreadShadowStackWindowSize"
+#define SETTING_THREAD_SHADOW_STACK_LISTVIEW_COLUMNS                L"ThreadShadowStackListViewColumns"
 #define SETTING_THREAD_STACK_TREE_LIST_COLUMNS                      L"ThreadStackTreeListColumns"
 #define SETTING_THREAD_STACK_WINDOW_SIZE                            L"ThreadStackWindowSize"
 #define SETTING_THREAD_STACK_WINDOW_POSITION                        L"ThreadStackWindowPosition"
@@ -695,6 +701,9 @@ EXT ULONG PhCsProcessMonitorCacheLimit;
 #define SETTING_COLOR_INLINE_THREAD_STACK                           L"ColorInlineThreadStack"
 #define SETTING_GRAPH_SHOW_TEXT                                     L"GraphShowText"
 #define SETTING_GRAPH_COLOR_MODE                                    L"GraphColorMode"
+#define SETTING_GRAPH_STYLES                                        L"GraphStyles"
+#define SETTING_GRAPH_STYLE_LIGHT                                   L"GraphStyleLight"
+#define SETTING_GRAPH_STYLE_DARK                                    L"GraphStyleDark"
 #define SETTING_COLOR_CPU_KERNEL                                    L"ColorCpuKernel"
 #define SETTING_COLOR_CPU_USER                                      L"ColorCpuUser"
 #define SETTING_COLOR_IO_READ_OTHER                                 L"ColorIoReadOther"
@@ -719,7 +728,6 @@ EXT ULONG PhCsProcessMonitorCacheLimit;
 #define SETTING_KSI_UNLOAD_ON_EXIT                                  L"KsiUnloadOnExit"
 #define SETTING_KSI_RANDOMIZED_POOL_TAG                             L"KsiRandomizedPoolTag"
 #define SETTING_KSI_ENABLE_UNLOAD_PROTECTION                        L"KsiEnableUnloadProtection"
-#define SETTING_KSI_DYN_DATA_NO_EMBEDDED                            L"KsiDynDataNoEmbedded"
 #define SETTING_KSI_DISABLE_SYSTEM_PROCESS                          L"KsiDisableSystemProcess"
 #define SETTING_KSI_DISABLE_THREAD_NAMES                            L"KsiDisableThreadNames"
 #define SETTING_KSI_CLIENT_PROCESS_PROTECTION_LEVEL                 L"KsiClientProcessProtectionLevel"
@@ -729,6 +737,8 @@ EXT ULONG PhCsProcessMonitorCacheLimit;
 #define SETTING_KSI_ENABLE_FS_FEATURE_QUERY_OPEN                    L"KsiEnableFsFeatureQueryOpen"
 #define SETTING_KSI_ENABLE_FS_FEATURE_BYPASS_IO                     L"KsiEnableFsFeatureBypassIO"
 #define SETTING_KSI_RING_BUFFER_LENGTH                              L"KsiRingBufferLength"
+#define SETTING_KSI_ENABLE_DYN_DATA_DOWNLOAD                        L"KsiEnableDynDataDownload"
+#define SETTING_KSI_DYN_DATA_DOWNLOAD_TIME                          L"KsiDynDataDownloadTime"
 #define SETTING_ENABLE_PROCESS_MONITOR                              L"EnableProcessMonitor"
 #define SETTING_PROCESS_MONITOR_LOOKBACK                            L"ProcessMonitorLookback"
 #define SETTING_PROCESS_MONITOR_CACHE_LIMIT                         L"ProcessMonitorCacheLimit"

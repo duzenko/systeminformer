@@ -29,9 +29,12 @@ EXPORTS
     PhAggregateProcessFieldIfNeeded
     PhApplyTreeNewFilters
     PhApplyTreeNewFiltersToNode
+    PhCancelMibChangeNotify2
     PhChoiceDialog
     PhCmLoadSettings
     PhCmSaveSettings
+    PhConvertInterfaceLuidToAlias
+    PhConvertInterfaceLuidToNameW
     PhCopyListView
     PhCopyListViewInfoTip
     PhCreateHandleItem
@@ -74,7 +77,10 @@ EXPORTS
     PhFormatLogEntry
     PhFormatLogType
     PhFreezeThread
+    PhGetAdaptersAddresses
     PhGetApplicationIcon
+    PhGetBestInterfaceEx
+    PhGetBestRoute2
     PhGetBuildCommit
     PhGetBuildReleaseChannel
     PhGetBuildReleaseChannelString
@@ -88,8 +94,15 @@ EXPORTS
     PhGetFilterSupportProcessTreeList
     PhGetFilterSupportServiceTreeList
     PhGetGeneralCallback
+    PhGetIfEntry2
+    PhGetIfEntry2Ex
     PhGetImageListIcon
+    PhGetIpErrorString
     PhGetListViewContextMenuPoint
+    PhGetMemoryRegionUseText
+    PhGetNetworkConnections
+    PhGetPerTcp6ConnectionEStats
+    PhGetPerTcpConnectionEStats
     PhGetProcessBasicInformation
     PhGetProcessIsSuspended
     PhGetProcessKnownType
@@ -115,6 +128,13 @@ EXPORTS
     PhHandleListViewNotifyBehaviors
     PhHandleListViewNotifyForCopy
     PhHandleTreeNewColumnMenu
+    PhIcmp6CreateFile
+    PhIcmp6ParseReplies
+    PhIcmp6SendEcho2
+    PhIcmpCloseHandle
+    PhIcmpCreateFile
+    PhIcmpParseReplies
+    PhIcmpSendEcho2Ex
     PhImageListExtractIcon
     PhImageListFlushCache
     PhInitializeTreeNewColumnMenu
@@ -136,6 +156,11 @@ EXPORTS
     PhLookupDeviceItemByHash
     PhLookupDevicePropertyClass
     PhLookupMemoryItemList
+    PhNhGetInterfaceDescriptionFromGuid
+    PhNhGetInterfaceNameFromDeviceGuid
+    PhNhGetInterfaceNameFromGuid
+    PhNotifyIpInterfaceChange
+    PhParseNetworkString
     PhProcessImageListInitialization
     PhProcessWindowTargetingMessage
     PhPropPageDlgProcHeader
@@ -172,6 +197,8 @@ EXPORTS
     PhSelectWindowFromScreenTargeting
     PhSetApplicationWindowIcon
     PhSetApplicationWindowIconEx
+    PhSetPerTcp6ConnectionEStats
+    PhSetPerTcpConnectionEStats
     PhSetProcessItemAffinityMask
     PhSetProcessItemIoPriority
     PhSetProcessItemPagePriority
@@ -180,6 +207,7 @@ EXPORTS
     PhSetProcessItemThrottlingState
     PhSetSelectThreadIdProcessPropContext
     PhSetStaticWindowIcon
+    PhSetTcpEntry
     PhSetWindowIcon
     PhShellExecuteUserString
     PhShellOpenKey
@@ -198,6 +226,7 @@ EXPORTS
     PhShowToastEx2
     PhSiDoubleLabelYFunction
     PhSiSetColorsGraphDrawInfo
+    PhSiSetGraphStyleColors
     PhSiSizeLabelYFunction
     PhSiUInt64LabelYFunction
     PhThawThread
@@ -356,6 +385,7 @@ EXPORTS
     PhAddItemsArray
     PhAddItemSimpleHashtable
     PhAddItemsList
+    PhAddMemorySingles
     PhAddPlusMaxMemorySingles
     PhAllocate
     PhAllocateExSafe
@@ -401,6 +431,7 @@ EXPORTS
     PhConvertUtf8ToUtf16Size
     PhCopyBytesZ
     PhCopyConvertCircularBufferULONG
+    PhCopyConvertCircularBufferULONG64
     PhCopyStringZ
     PhCopyStringZFromBytes
     PhCopyStringZFromMultiByte
@@ -515,6 +546,7 @@ EXPORTS
     PhQuerySystemTime
     PhQueryTimeZoneBias
     PhQueryUnbiasedInterruptTime
+    PhQueryWaitTime
     PhReadTimeStampCounter
     PhReAllocate
     PhReAllocateExSafe
@@ -721,6 +753,7 @@ EXPORTS
     PhListenNamedPipe
     PhLoadAppKey
     PhMapViewOfSection
+    PhMapViewOfEntireFile
     PhMoveFileWin32
     PhOpenDirectoryObject
     PhOpenDriver
@@ -815,6 +848,7 @@ EXPORTS
     PhCreateSaveFileDialog
     PhCreateUserProcess
     PhDeleteImageVersionInfo
+    PhDeleteMappedImageExports
     PhDevFreeObjectProperties
     PhDevFreeObjects
     PhDevGetObjectProperties
@@ -930,15 +964,15 @@ EXPORTS
     PhShowStatus
     PhShowTaskDialog
     PhStringToGuid
-    PhSymCryptCleanupParallelHash
+    PhSymCryptCleanupMultiHash
     PhSymCryptDestroyHash
     PhSymCryptHashAlgorithmIdToAlgorithm
     PhSymCryptHashData
     PhSymCryptHashFinal
     PhSymCryptHashInit
     PhSymCryptHashSize
-    PhSymCryptInitializeParallelHash
-    PhSymCryptProcessParallelHashOperations
+    PhSymCryptInitializeMultiHash
+    PhSymCryptProcessMultiOperations
     PhSymCryptVerifySignature
     PhSystemTimeToLargeInteger
     PhSystemTimeToTzSpecificLocalTime
@@ -982,6 +1016,7 @@ EXPORTS
     PhGetTreeNewText
 
 ; emenu
+    PhCancelEMenu
     PhCreateEMenu
     PhCreateEMenuItem
     PhDeleteEMenuData
@@ -1027,13 +1062,18 @@ EXPORTS
 
 ; graph
     PhDeleteGraphState
+    PhDrawGraphBar
     PhDrawGraphDirect
+    PhDrawGraphDirectEx
+    PhDrawGraphTextBox
     PhDrawTrayIconText
     PhGetDrawInfoGraphBuffers
+    PhGetGraphScrollOffset
     PhGraphStateGetDrawInfo
     PhInitializeGraphState
     PhNfGetTrayIconFont
     PhSetGraphText
+    PhStartGraphScroll
 
 ; graphprp
     PhPropSheetNewBuilderAddPage
@@ -1085,6 +1125,7 @@ EXPORTS
     PhFindListViewItemByParam
     PhGetClassName
     PhGetComboBoxString
+    PhGetDC
     PhGetDialogContext
     PhGetDialogItemValue
     PhGetListBoxString
@@ -1130,6 +1171,7 @@ EXPORTS
     PhInitializeThemeWindowFrame
     PhInitializeThemeWindowGroupBox
     PhInitializeThemeWindowGroupBoxEx
+    PhInitializeThemeWindowGroupBoxes
     PhInitializeThemeWindowProgressBar
     PhInitializeWindowTheme
     PhIsThemeActive
@@ -1142,6 +1184,7 @@ EXPORTS
     PhQueryDirectXExclusiveOwnership
     PhRegisterWindowCallback
     PhReInitializeWindowTheme
+    PhReleaseDC
     PhRemoveDialogContext
     PhRemoveListViewItem
     PhRemoveWindowContext
@@ -1203,6 +1246,7 @@ EXPORTS
 
 ; mapimg
     PhGetMappedImageAuthenticodeHash
+    PhGetMappedImageAuthenticodeHashEx
     PhGetMappedImageDataDirectory
     PhGetMappedImageDebug
     PhGetMappedImageDebugEntryByType

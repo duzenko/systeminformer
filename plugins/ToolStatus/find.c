@@ -11,6 +11,7 @@
  */
 
 #include "toolstatus.h"
+#include <ntstrsafe.h>
 
 ULONG FindDialogMessage = ULONG_MAX;
 static FINDREPLACE FindDialogData = { 0 };
@@ -191,7 +192,7 @@ BOOLEAN FindMatchInNode(
                         if (length >= RTL_NUMBER_OF(buffer))
                             length = RTL_NUMBER_OF(buffer) - 1;
 
-                        wcsncpy_s(buffer, RTL_NUMBER_OF(buffer), getCellText.Text.Buffer, length);
+                        RtlStringCchCopyNExW(buffer, RTL_NUMBER_OF(buffer), getCellText.Text.Buffer, length, NULL, NULL, STRSAFE_NULL_ON_FAILURE);
                         buffer[length] = UNICODE_NULL;
 
                         string.Buffer = buffer;
@@ -407,7 +408,7 @@ VOID FindDialogHandleFindMessage(
         // If search text changed, reset index so we start fresh
         if (!PhEqualStringZ(FindDialogText, fr->lpstrFindWhat, FALSE))
         {
-            wcsncpy_s(FindDialogText, RTL_NUMBER_OF(FindDialogText), fr->lpstrFindWhat, _TRUNCATE);
+            RtlStringCchCopy(FindDialogText, RTL_NUMBER_OF(FindDialogText), fr->lpstrFindWhat);
             PhInitializeStringRefLongHint(&FindDialogExpression, FindDialogText);
             searchParamsChanged = TRUE;
         }
@@ -441,6 +442,47 @@ VOID FindDialogHandleFindMessage(
 
         ExecuteFindNext(FALSE, &FindDialogExpression, LastFindMatchCase, LastFindMatchWholeWord);
     }
+}
+
+/**
+ * Hook procedure for the system Find dialog.
+ *
+ * \param WindowHandle A handle to the Find dialog.
+ * \param WindowMessage The message.
+ * \param wParam Additional message information.
+ * \param lParam Additional message information.
+ * \return Zero to allow the default dialog procedure to process the message; otherwise, the message result.
+ */
+UINT_PTR CALLBACK FindDialogHookProc(
+    _In_ HWND WindowHandle,
+    _In_ UINT WindowMessage,
+    _In_ WPARAM wParam,
+    _In_ LPARAM lParam
+    )
+{
+    switch (WindowMessage)
+    {
+    case WM_INITDIALOG:
+        {
+            HWND editHandle;
+
+            if (editHandle = FindWindowEx(WindowHandle, NULL, WC_EDIT, NULL))
+            {
+                PhInitializeWindowThemeEditControl(editHandle);
+            }
+        }
+        return TRUE;
+    case WM_CTLCOLORBTN:
+        return HANDLE_WM_CTLCOLORBTN(WindowHandle, wParam, lParam, PhWindowThemeControlColor);
+    case WM_CTLCOLORDLG:
+        return HANDLE_WM_CTLCOLORDLG(WindowHandle, wParam, lParam, PhWindowThemeControlColor);
+    case WM_CTLCOLORSTATIC:
+        return HANDLE_WM_CTLCOLORSTATIC(WindowHandle, wParam, lParam, PhWindowThemeControlColor);
+    case WM_CTLCOLOREDIT:
+        return HANDLE_WM_CTLCOLOREDIT(WindowHandle, wParam, lParam, PhWindowThemeControlColor);
+    }
+
+    return FALSE;
 }
 
 /**
@@ -496,10 +538,11 @@ VOID ShowFindDialog(
 
     ZeroMemory(&FindDialogData, sizeof(FindDialogData));
     FindDialogData.lStructSize = sizeof(FindDialogData);
-    FindDialogData.Flags = FR_DOWN;
+    FindDialogData.Flags = FR_DOWN | FR_ENABLEHOOK;
     FindDialogData.hwndOwner = OwnerWindow;
     FindDialogData.lpstrFindWhat = FindDialogText;
     FindDialogData.wFindWhatLen = (WORD)sizeof(FindDialogText);
+    FindDialogData.lpfnHook = FindDialogHookProc;
 
     FindDialogHandle = FindText_I(&FindDialogData);
 

@@ -11,12 +11,13 @@
  */
 
 #include <phbase.h>
+#include <ntintsafe.h>
+#include <ntstrsafe.h>
 #include <phintrnl.h>
 #include <phintrin.h>
 #include <phnative.h>
 #include <circbuf.h>
 #include <thirdparty.h>
-#include <ntintsafe.h>
 
 #include <trace.h>
 
@@ -35,12 +36,38 @@
 /**
  * Determines the length of the specified string, in characters.
  *
- * \param String The string.
+ * \param String The null-terminated string. The pointer does not need to be aligned.
+ * \return The number of characters in the string, excluding the null terminator.
  */
 SIZE_T PhCountStringZ(
     _In_ PCWSTR PH_RESTRICT String
     )
 {
+    // Misaligned (odd address) WCHAR loads are undefined behavior (and can fault with strict alignment checking),
+    // aligned WCHAR/SIMD vector loads rely on alignment to never straddle a page boundary. (dmex)
+
+    if (!IS_ALIGNED(String, sizeof(WCHAR)))
+    {
+        const UCHAR* p = (const UCHAR*)String;
+        SIZE_T length = 0;
+
+        // The terminator is a pair of zero bytes at an even offset from the start,
+        // so a zero high byte (e.g. L'A' = 41 00) won't stop it. (dmex)
+
+        while (p[0] || p[1])
+        {
+            p += sizeof(WCHAR);
+            length++;
+        }
+
+        return length;
+    }
+
+    // String is WCHAR-aligned from here, so every 16-bit vector lane lines up with
+    // exactly one character. Each SIMD tier rounds down to its vector size and masks
+    // off the leading lanes before String ("unaligned != 0"), then continues with
+    // aligned loads that never cross a page boundary. (dmex)
+
 #ifndef _ARM64_
 #ifdef _WIN64
     if (PhHasAVX512)
@@ -69,6 +96,7 @@ SIZE_T PhCountStringZ(
 
             if (_BitScanForward(&index, mask))
             {
+                _mm256_zeroupper();
                 return index;
             }
 
@@ -82,6 +110,7 @@ SIZE_T PhCountStringZ(
 
             if (_BitScanForward(&index, mask))
             {
+                _mm256_zeroupper();
                 return (SIZE_T)(p - String) + index;
             }
 
@@ -107,7 +136,7 @@ SIZE_T PhCountStringZ(
         {
             b = _mm256_loadu_si256((__m256i const*)p);
             b = _mm256_cmpeq_epi16(b, z);
-            mask = _mm256_movemask_epi8(b) >> unaligned;
+            mask = (ULONG)_mm256_movemask_epi8(b) >> unaligned;
 
             if (_BitScanForward(&index, mask))
             {
@@ -1377,7 +1406,9 @@ ULONG_PTR PhFindCharInStringRef(
 
     if (IgnoreCase)
     {
-        if (Character <= 0xFF && Character != 0x00DF)
+        // The Latin-1 vector transform equals PhUpcaseUnicodeChar for U+0000..U+00FE
+        // only (U+00FF upcases to U+0178), and no other character upcases into Latin-1.
+        if (Character <= 0xFE && Character != 0x00DF)
         {
 #ifndef _ARM64_
             if (PhHasAVX)
@@ -1439,13 +1470,10 @@ ULONG_PTR PhFindCharInStringRef(
                         block = _mm256_cmpeq_epi16(block, pattern);
                         mask = _mm256_movemask_epi8(block);
 
-                        if (mask != 0)
+                        if (_BitScanForward(&index, mask))
                         {
-                            if (_BitScanForward(&index, mask))
-                            {
-                                _mm256_zeroupper();
-                                return (buffer - String->Buffer) + index / 2;
-                            }
+                            _mm256_zeroupper();
+                            return (buffer - String->Buffer) + index / 2;
                         }
 
                         buffer += 16;
@@ -1562,13 +1590,10 @@ ULONG_PTR PhFindCharInStringRef(
                         block = _mm256_or_si256(_mm256_cmpeq_epi16(block, patUp), _mm256_cmpeq_epi16(block, patLow));
                         mask = _mm256_movemask_epi8(block);
 
-                        if (mask != 0)
+                        if (_BitScanForward(&index, mask))
                         {
-                            if (_BitScanForward(&index, mask))
-                            {
-                                _mm256_zeroupper();
-                                return (buffer - String->Buffer) + index / 2;
-                            }
+                            _mm256_zeroupper();
+                            return (buffer - String->Buffer) + index / 2;
                         }
 
                         buffer += 16;
@@ -1771,7 +1796,9 @@ ULONG_PTR PhFindLastCharInStringRef(
 
     if (IgnoreCase)
     {
-        if (Character <= 0xFF && Character != 0x00DF)
+        // The Latin-1 vector transform equals PhUpcaseUnicodeChar for U+0000..U+00FE
+        // only (U+00FF upcases to U+0178), and no other character upcases into Latin-1.
+        if (Character <= 0xFE && Character != 0x00DF)
         {
 #ifndef _ARM64_
             if (PhHasAVX)
@@ -1834,13 +1861,10 @@ ULONG_PTR PhFindLastCharInStringRef(
                         block = _mm256_cmpeq_epi16(block, pattern);
                         mask = _mm256_movemask_epi8(block);
 
-                        if (mask != 0)
+                        if (_BitScanReverse(&index, mask))
                         {
-                            if (_BitScanReverse(&index, mask))
-                            {
-                                _mm256_zeroupper();
-                                return (buffer - String->Buffer) + index / 2;
-                            }
+                            _mm256_zeroupper();
+                            return (buffer - String->Buffer) + index / 2;
                         }
                     } while (--length32 != 0);
 
@@ -1957,13 +1981,10 @@ ULONG_PTR PhFindLastCharInStringRef(
                         block = _mm256_or_si256(_mm256_cmpeq_epi16(block, patUp), _mm256_cmpeq_epi16(block, patLow));
                         mask = _mm256_movemask_epi8(block);
 
-                        if (mask != 0)
+                        if (_BitScanReverse(&index, mask))
                         {
-                            if (_BitScanReverse(&index, mask))
-                            {
-                                _mm256_zeroupper();
-                                return (buffer - String->Buffer) + index / 2;
-                            }
+                            _mm256_zeroupper();
+                            return (buffer - String->Buffer) + index / 2;
                         }
                     } while (--length32 != 0);
 
@@ -2086,7 +2107,6 @@ ULONG_PTR PhFindLastCharInStringRef(
                         _mm256_zeroupper();
                         return (buffer - String->Buffer) + index / 2;
                     }
-
                 } while (--length32 != 0);
 
                 _mm256_zeroupper();
@@ -2177,6 +2197,7 @@ ULONG_PTR PhFindStringInStringRef(
         PH_STRINGREF sr1;
         PH_STRINGREF sr2;
         WCHAR c;
+        WCHAR lastChar;
         PWSTR haystack;
         SIZE_T haystackCount;
 
@@ -2189,10 +2210,12 @@ ULONG_PTR PhFindStringInStringRef(
         sr2.Buffer = SubString->Buffer + 1;
         sr2.Length = SubString->Length - sizeof(WCHAR);
         sr1.Length = sr2.Length;
+        lastChar = SubString->Buffer[length2 - 1];
 
         if (IgnoreCase)
         {
             c = PhUpcaseUnicodeChar(SubString->Buffer[0]);
+            lastChar = PhUpcaseUnicodeChar(lastChar);
 
             while (haystackCount > 0)
             {
@@ -2207,7 +2230,8 @@ ULONG_PTR PhFindStringInStringRef(
                 haystackCount -= offset;
 
                 sr1.Buffer = haystack + 1;
-                if (PhEqualStringRef(&sr1, &sr2, TRUE))
+                if (PhUpcaseUnicodeChar(haystack[length2 - 1]) == lastChar &&
+                    PhEqualStringRef(&sr1, &sr2, TRUE))
                     return (ULONG_PTR)(haystack - String->Buffer);
 
                 haystack++;
@@ -2231,7 +2255,8 @@ ULONG_PTR PhFindStringInStringRef(
                 haystackCount -= offset;
 
                 sr1.Buffer = haystack + 1;
-                if (PhEqualStringRef(&sr1, &sr2, FALSE))
+                if (haystack[length2 - 1] == lastChar &&
+                    PhEqualStringRef(&sr1, &sr2, FALSE))
                     return (ULONG_PTR)(haystack - String->Buffer);
 
                 haystack++;
@@ -2881,9 +2906,19 @@ PPH_STRING PhCreateStringEx(
     )
 {
     PPH_STRING string;
+    SIZE_T size;
+
+    if (!NT_SUCCESS(RtlSizeTAdd(
+        Length, 
+        UFIELD_OFFSET(PH_STRING, Data) + sizeof(UNICODE_NULL), 
+        &size
+        )))
+    {
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+    }
 
     string = PhCreateObject(
-        UFIELD_OFFSET(PH_STRING, Data) + Length + sizeof(UNICODE_NULL),
+        size,
         PhStringType
         );
 
@@ -2916,13 +2951,23 @@ PPH_STRING PhCreateString3(
 {
     PPH_STRING string;
     PH_STRINGREF sr;
+    SIZE_T size;
 
     sr = *String;
     if (TrimCharSet)
         PhTrimStringRef(&sr, TrimCharSet, Flags & PH_STRING_TRIM_MASK);
 
+    if (!NT_SUCCESS(RtlSizeTAdd(
+        sr.Length,
+        UFIELD_OFFSET(PH_STRING, Data) + sizeof(UNICODE_NULL),
+        &size
+        )))
+    {
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+    }
+
     string = PhCreateObject(
-        UFIELD_OFFSET(PH_STRING, Data) + sr.Length + sizeof(UNICODE_NULL), // Null terminator for compatibility
+        size,
         PhStringType
         );
 
@@ -3272,9 +3317,19 @@ PPH_BYTES PhCreateBytesEx(
     )
 {
     PPH_BYTES bytes;
+    SIZE_T size;
+
+    if (!NT_SUCCESS(RtlSizeTAdd(
+        Length, 
+        UFIELD_OFFSET(PH_BYTES, Data) + sizeof(ANSI_NULL), // Null terminator for compatibility
+        &size
+        )))
+    {
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+    }
 
     bytes = PhCreateObject(
-        UFIELD_OFFSET(PH_BYTES, Data) + Length + sizeof(ANSI_NULL), // Null terminator for compatibility
+        size,
         PhBytesType
         );
 
@@ -3766,6 +3821,46 @@ VOID PhZeroExtendToUtf16Buffer(
 {
     SIZE_T inputLength;
 
+    // Overlapping buffers retain the original forward scalar traversal.
+    if ((ULONG_PTR)Output >= (ULONG_PTR)Input ?
+        (ULONG_PTR)Output - (ULONG_PTR)Input >= InputLength :
+        ((ULONG_PTR)Input - (ULONG_PTR)Output) / sizeof(WCHAR) >= InputLength)
+    {
+#ifdef _ARM64_
+        while (InputLength >= 16)
+        {
+            PhStoreINT256U(Output, PhZeroExtendINT128ToINT256(PhLoadINT128U((PLONG)Input)));
+            Input += 16;
+            Output += 16;
+            InputLength -= 16;
+        }
+#else
+        if (PhHasAVX && InputLength >= 16)
+        {
+            do
+            {
+                PhStoreINT256U(Output, PhZeroExtendINT128ToINT256(PhLoadINT128U((PLONG)Input)));
+                Input += 16;
+                Output += 16;
+                InputLength -= 16;
+            } while (InputLength >= 16);
+            PhZeroUpper();
+        }
+        if (PhHasIntrinsics)
+        {
+            while (InputLength >= 16)
+            {
+                PH_INT128 value = PhLoadINT128U((PLONG)Input);
+                PhStoreINT128U((PLONG)(Output), PhUnpackLowINT128by8(value, PhSetZeroINT128()));
+                PhStoreINT128U((PLONG)(Output + 8), PhUnpackHighINT128by8(value, PhSetZeroINT128()));
+                Input += 16;
+                Output += 16;
+                InputLength -= 16;
+            }
+        }
+#endif
+    }
+
     inputLength = InputLength & -4;
 
     if (inputLength)
@@ -3833,6 +3928,42 @@ VOID PhTruncateToAsciiBuffer(
 {
     SIZE_T inputLength;
 
+    // Overlapping buffers retain the original forward scalar traversal.
+    if ((ULONG_PTR)Output >= (ULONG_PTR)Input ?
+        ((ULONG_PTR)Output - (ULONG_PTR)Input) / sizeof(WCHAR) >= InputLength :
+        (ULONG_PTR)Input - (ULONG_PTR)Output >= InputLength)
+    {
+#ifndef _ARM64_
+        if (PhHasAVX && InputLength >= 32)
+        {
+            do
+            {
+                __m256i mask = _mm256_set1_epi16(0xff);
+                __m256i low = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)Input), mask);
+                __m256i high = _mm256_and_si256(_mm256_loadu_si256((const __m256i*)(Input + 16)), mask);
+                __m256i packed = _mm256_packus_epi16(low, high);
+                packed = _mm256_permute4x64_epi64(packed, _MM_SHUFFLE(3, 1, 2, 0));
+                _mm256_storeu_si256((__m256i*)Output, packed);
+                Input += 32;
+                Output += 32;
+                InputLength -= 32;
+            } while (InputLength >= 32);
+            PhZeroUpper();
+        }
+#endif
+        if (PhHasIntrinsics)
+        {
+            while (InputLength >= 16)
+            {
+                PhStoreINT128U((PLONG)(Output), PhTruncateINT128by16To8(
+                    PhLoadINT128U((PLONG)Input), PhLoadINT128U((PLONG)(Input + 8))));
+                Input += 16;
+                Output += 16;
+                InputLength -= 16;
+            }
+        }
+    }
+
     inputLength = InputLength & -4;
 
     if (inputLength)
@@ -3888,6 +4019,43 @@ PPH_BYTES PhConvertUtf16ToAsciiEx(
     inRemaining = Length / sizeof(WCHAR);
     out = bytes->Buffer;
     outLength = 0;
+
+    // Stop before the first non-ASCII block so decoder state remains untouched.
+#ifndef _ARM64_
+    if (PhHasAVX && inRemaining >= 16)
+    {
+        while (inRemaining >= 16)
+        {
+            __m256i value = _mm256_loadu_si256((const __m256i*)in);
+            if (!_mm256_testz_si256(value, _mm256_set1_epi16((SHORT)0xff80)))
+                break;
+            PhStoreINT128U((PLONG)(out), _mm_packus_epi16(
+                _mm256_castsi256_si128(value), _mm256_extracti128_si256(value, 1)));
+            in += 16;
+            inRemaining -= 16;
+            out += 16;
+            outLength += 16;
+        }
+        PhZeroUpper();
+    }
+#endif
+    if (PhHasIntrinsics)
+    {
+        while (inRemaining >= 16)
+        {
+            PH_INT128 low = PhLoadINT128U((PLONG)in);
+            PH_INT128 high = PhLoadINT128U((PLONG)(in + 8));
+            PH_INT128 mask = PhSetINT128by16((SHORT)0xff80);
+            if (PhMoveMaskINT128by8(PhCompareEqINT128by16(
+                PhAndINT128(PhOrINT128(low, high), mask), PhSetZeroINT128())) != 0xffff)
+                break;
+            PhStoreINT128U((PLONG)(out), PhTruncateINT128by16To8(low, high));
+            in += 16;
+            inRemaining -= 16;
+            out += 16;
+            outLength += 16;
+        }
+    }
 
     while (inRemaining != 0)
     {
@@ -5173,20 +5341,35 @@ ULONG PhHashStringRef(
             // AVX hash path for case-insensitive
             SIZE_T length32 = count / 16;
             WCHAR uppercased[16];
+            __m256i latin1Max = _mm256_set1_epi16(0xFE);
 
             for (SIZE_T i = 0; i < length32; i++)
             {
                 __m256i chunk;
 
                 chunk = _mm256_loadu_si256((__m256i const*)p);
-                chunk = PhUppercaseLatin1INT256by16(chunk);
-                _mm256_storeu_si256((__m256i*)uppercased, chunk);
 
-                // Hash 16 uppercased characters
-                for (ULONG j = 0; j < 16; j++)
+                // The Latin-1 vector transform equals PhUpcaseUnicodeChar only for
+                // U+0000..U+00FE; other characters are upcased individually.
+                if ((ULONG)_mm256_movemask_epi8(_mm256_cmpeq_epi16(_mm256_max_epu16(chunk, latin1Max), latin1Max)) == 0xffffffff)
                 {
-                    hash ^= (USHORT)uppercased[j];
-                    hash *= 0x01000193;
+                    chunk = PhUppercaseLatin1INT256by16(chunk);
+                    _mm256_storeu_si256((__m256i*)uppercased, chunk);
+
+                    // Hash 16 uppercased characters
+                    for (ULONG j = 0; j < 16; j++)
+                    {
+                        hash ^= (USHORT)uppercased[j];
+                        hash *= 0x01000193;
+                    }
+                }
+                else
+                {
+                    for (ULONG j = 0; j < 16; j++)
+                    {
+                        hash ^= (USHORT)PhUpcaseUnicodeChar(p[j]);
+                        hash *= 0x01000193;
+                    }
                 }
 
                 p += 16;
@@ -5206,16 +5389,36 @@ ULONG PhHashStringRef(
             for (SIZE_T i = 0; i < length16; i++)
             {
                 PH_INT128 chunk;
+                PH_INT128 latin1;
 
                 chunk = PhLoadINT128U((PLONG)p);
-                chunk = PhUppercaseLatin1INT128by16(chunk);
-                PhStoreINT128U((PLONG)uppercased, chunk);
 
-                // Hash 8 uppercased characters
-                for (ULONG j = 0; j < 8; j++)
+                // The Latin-1 vector transform equals PhUpcaseUnicodeChar only for
+                // U+0000..U+00FE (high byte zero and not U+00FF).
+                latin1 = PhAndNotINT128(
+                    PhCompareEqINT128by16(chunk, PhSetINT128by16(0xFF)),
+                    PhCompareEqINT128by16(PhAndINT128(chunk, PhSetINT128by16((SHORT)0xFF00)), PhSetZeroINT128())
+                    );
+
+                if (PhMoveMaskINT128by8(latin1) == 0xffff)
                 {
-                    hash ^= (USHORT)uppercased[j];
-                    hash *= 0x01000193;
+                    chunk = PhUppercaseLatin1INT128by16(chunk);
+                    PhStoreINT128U((PLONG)uppercased, chunk);
+
+                    // Hash 8 uppercased characters
+                    for (ULONG j = 0; j < 8; j++)
+                    {
+                        hash ^= (USHORT)uppercased[j];
+                        hash *= 0x01000193;
+                    }
+                }
+                else
+                {
+                    for (ULONG j = 0; j < 8; j++)
+                    {
+                        hash ^= (USHORT)PhUpcaseUnicodeChar(p[j]);
+                        hash *= 0x01000193;
+                    }
                 }
 
                 p += 8;
@@ -5327,14 +5530,26 @@ ULONG PhHashStringRefEx(
                 {
                     // AVX hash path for case-insensitive
                     SIZE_T count = (end - p) / 16;
+                    __m256i latin1Max = _mm256_set1_epi16(0xFE);
 
                     for (SIZE_T i = 0; i < count; i++)
                     {
                         __m256i chunk;
 
                         chunk = _mm256_loadu_si256((__m256i const*)p);
-                        chunk = PhUppercaseLatin1INT256by16(chunk);
-                        hash = PhpHashX65599Block16(hash, chunk);
+
+                        // The Latin-1 vector transform equals PhUpcaseUnicodeChar only for
+                        // U+0000..U+00FE; hash any other block one character at a time.
+                        if ((ULONG)_mm256_movemask_epi8(_mm256_cmpeq_epi16(_mm256_max_epu16(chunk, latin1Max), latin1Max)) == 0xffffffff)
+                        {
+                            chunk = PhUppercaseLatin1INT256by16(chunk);
+                            hash = PhpHashX65599Block16(hash, chunk);
+                        }
+                        else
+                        {
+                            for (ULONG j = 0; j < 16; j++)
+                                hash = 65599 * hash + (ULONG)PhUpcaseUnicodeChar(p[j]);
+                        }
 
                         p += 16;
                     }
@@ -5344,7 +5559,14 @@ ULONG PhHashStringRefEx(
 #endif
                 for (; p != end; p++)
                 {
-                    hash = ((65599 * (hash)) + (ULONG)(((*p) >= L'a' && (*p) <= L'z') ? (*p) - L'a' + L'A' : (*p)));
+                    WCHAR c = *p;
+
+                    if (c < 0x80)
+                        c = (c >= L'a' && c <= L'z') ? c - L'a' + L'A' : c;
+                    else
+                        c = PhUpcaseUnicodeChar(c);
+
+                    hash = ((65599 * (hash)) + (ULONG)c);
                 }
 
                 // Medium fast
@@ -5522,7 +5744,7 @@ BOOLEAN PhHexStringToBufferEx(
             dv = _mm_sub_epi8(chars, _mm_set1_epi8(0x30));         // '0'-'9' -> 0-9
             av = _mm_sub_epi8(lower, _mm_set1_epi8(0x57));         // 'a'-'f' -> 10-15
             nib = _mm_or_si128(_mm_and_si128(isDigit, dv), _mm_and_si128(isAlpha, av));
-            bytes16 = _mm_maddubs_epi16(nib, weights);
+            bytes16 = PhMultiplyAddSaturateUINT128by8(nib, weights);
             _mm_storel_epi64((__m128i*)&((PBYTE)Buffer)[i], _mm_packus_epi16(bytes16, zero));
             i += 8;
         }
@@ -5581,7 +5803,7 @@ PPH_STRING PhBufferToHexStringEx(
         Length,
         UpperCase,
         string->Buffer,
-        string->Length,
+        string->Length + sizeof(UNICODE_NULL),
         NULL
         );
 
@@ -5610,12 +5832,19 @@ BOOLEAN PhBufferToHexStringBuffer(
     )
 {
     PCCH table;
-    ULONG i;
+    SIZE_T i;
+    SIZE_T outputBytes;
+    SIZE_T requiredBytes;
 
-    if (OutputLength < InputLength * sizeof(WCHAR) * 2)
+    if (!NT_SUCCESS(RtlSizeTMult(InputLength, sizeof(WCHAR) * 2, &outputBytes)))
+        return FALSE;
+    if (!NT_SUCCESS(RtlSizeTAdd(outputBytes, sizeof(WCHAR), &requiredBytes)))
+        return FALSE;
+
+    if (OutputLength < requiredBytes)
     {
         if (ReturnLength)
-            *ReturnLength = InputLength * sizeof(WCHAR) * 2;
+            *ReturnLength = outputBytes;
         return FALSE;
     }
 
@@ -5777,11 +6006,11 @@ BOOLEAN PhpStringToInteger64(
                     break;
 
                 // Lemire 16-digit SWAR: pairs->2-digit->4-digit->8-digit halves.
-                t1 = _mm_maddubs_epi16(d, _mm_setr_epi8(10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
+                t1 = PhMultiplyAddSaturateUINT128by8(d, _mm_setr_epi8(10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
                 t2 = _mm_madd_epi16(t1, _mm_setr_epi16(100, 1, 100, 1, 100, 1, 100, 1));
                 t3 = _mm_packus_epi32(t2, t2);
                 t4 = _mm_madd_epi16(t3, _mm_setr_epi16(10000, 1, 10000, 1, 10000, 1, 10000, 1));
-                chunkValue = (ULONG64)(ULONG)_mm_extract_epi32(t4, 0) * 100000000ULL + (ULONG)_mm_extract_epi32(t4, 1);
+                chunkValue = (ULONG64)(ULONG)_mm_cvtsi128_si32(t4) * 100000000ULL + (ULONG)_mm_cvtsi128_si32(_mm_srli_si128(t4, 4));
             }
             else
             {
@@ -5800,13 +6029,13 @@ BOOLEAN PhpStringToInteger64(
                     break;
 
                 nib = _mm_or_si128(_mm_and_si128(isDigit, digv), _mm_and_si128(isAlpha, alphav));
-                t1 = _mm_maddubs_epi16(nib, _mm_setr_epi8(16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
+                t1 = PhMultiplyAddSaturateUINT128by8(nib, _mm_setr_epi8(16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
                 t2 = _mm_madd_epi16(t1, _mm_setr_epi16(256, 1, 256, 1, 256, 1, 256, 1));
                 chunkValue =
-                    ((ULONG64)(ULONG)_mm_extract_epi32(t2, 0) << 48) |
-                    ((ULONG64)(ULONG)_mm_extract_epi32(t2, 1) << 32) |
-                    ((ULONG64)(ULONG)_mm_extract_epi32(t2, 2) << 16) |
-                    (ULONG64)(ULONG)_mm_extract_epi32(t2, 3);
+                    ((ULONG64)(ULONG)_mm_cvtsi128_si32(t2) << 48) |
+                    ((ULONG64)(ULONG)_mm_cvtsi128_si32(_mm_srli_si128(t2, 4)) << 32) |
+                    ((ULONG64)(ULONG)_mm_cvtsi128_si32(_mm_srli_si128(t2, 8)) << 16) |
+                    (ULONG64)(ULONG)_mm_cvtsi128_si32(_mm_srli_si128(t2, 12));
             }
 
             result = result * chunkScale + chunkValue;
@@ -5849,9 +6078,9 @@ BOOLEAN PhpStringToInteger64(
                     break;
 
                 // Lemire 8-digit SWAR: pairs -> 2-digit -> 4-digit halves.
-                t1 = _mm_maddubs_epi16(d, _mm_setr_epi8(10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
+                t1 = PhMultiplyAddSaturateUINT128by8(d, _mm_setr_epi8(10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1, 10, 1));
                 t2 = _mm_madd_epi16(t1, _mm_setr_epi16(100, 1, 100, 1, 100, 1, 100, 1));
-                chunkValue = (ULONG64)(ULONG)_mm_extract_epi32(t2, 0) * 10000ULL + (ULONG)_mm_extract_epi32(t2, 1);
+                chunkValue = (ULONG64)(ULONG)_mm_cvtsi128_si32(t2) * 10000ULL + (ULONG)_mm_cvtsi128_si32(_mm_srli_si128(t2, 4));
             }
             else
             {
@@ -5870,11 +6099,11 @@ BOOLEAN PhpStringToInteger64(
                     break;
 
                 nib = _mm_or_si128(_mm_and_si128(isDigit, digv), _mm_and_si128(isAlpha, alphav));
-                t1 = _mm_maddubs_epi16(nib, _mm_setr_epi8(16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
+                t1 = PhMultiplyAddSaturateUINT128by8(nib, _mm_setr_epi8(16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1, 16, 1));
                 t2 = _mm_madd_epi16(t1, _mm_setr_epi16(256, 1, 256, 1, 256, 1, 256, 1));
                 chunkValue =
-                    ((ULONG64)(ULONG)_mm_extract_epi32(t2, 0) << 16) |
-                    (ULONG64)(ULONG)_mm_extract_epi32(t2, 1);
+                    ((ULONG64)(ULONG)_mm_cvtsi128_si32(t2) << 16) |
+                    (ULONG64)(ULONG)_mm_cvtsi128_si32(_mm_srli_si128(t2, 4));
             }
 
             result = result * chunkScale + chunkValue;
@@ -6655,6 +6884,39 @@ SIZE_T PhFindFirstOfCharsW(
     return Length;
 }
 
+static FORCEINLINE PH_INT128 ControlMask128(
+    _In_ PH_INT128 Value
+    )
+{
+    PH_INT128 mask;
+
+    // All ranges are below 0x8000; signed lower bounds exclude high words.
+    mask = PhAndINT128(PhCompareGtINT128by16(Value, PhSetINT128by16(-1)), PhCompareGtINT128by16(PhSetINT128by16(0x20), Value));
+    mask = PhOrINT128(mask, PhAndINT128(PhCompareGtINT128by16(Value, PhSetINT128by16(0x7e)), PhCompareGtINT128by16(PhSetINT128by16(0xa0), Value)));
+    mask = PhOrINT128(mask, PhAndINT128(PhCompareGtINT128by16(Value, PhSetINT128by16(0x200a)), PhCompareGtINT128by16(PhSetINT128by16(0x2010), Value)));
+    mask = PhOrINT128(mask, PhAndINT128(PhCompareGtINT128by16(Value, PhSetINT128by16(0x2029)), PhCompareGtINT128by16(PhSetINT128by16(0x202f), Value)));
+
+    return PhOrINT128(mask, PhCompareEqINT128by16(Value, PhSetINT128by16((SHORT)0xfeff)));
+}
+
+#ifndef _ARM64_
+static FORCEINLINE __m256i ControlMask256(
+    _In_ __m256i Value
+    )
+{
+    __m256i mask;
+
+    // All ranges are below 0x8000; signed lower bounds exclude high words.
+    mask = _mm256_and_si256(_mm256_cmpgt_epi16(Value, _mm256_set1_epi16(-1)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0x20), Value));
+    mask = _mm256_or_si256(mask, _mm256_and_si256(_mm256_cmpgt_epi16(Value, _mm256_set1_epi16(0x7e)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0xa0), Value)));
+    mask = _mm256_or_si256(mask, _mm256_and_si256(_mm256_cmpgt_epi16(Value, _mm256_set1_epi16(0x200a)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0x2010), Value)));
+    mask = _mm256_or_si256(mask, _mm256_and_si256(_mm256_cmpgt_epi16(Value, _mm256_set1_epi16(0x2029)), _mm256_cmpgt_epi16(_mm256_set1_epi16(0x202f), Value)));
+
+    return _mm256_or_si256(mask, _mm256_cmpeq_epi16(Value, _mm256_set1_epi16((SHORT)0xfeff)));
+}
+
+#endif
+
 /**
  * Validate the string does not contain control or formatting content.
  *
@@ -6669,6 +6931,7 @@ BOOLEAN PhIsControlOrFormattingString(
     )
 {
     SIZE_T length;
+    SIZE_T i = 0;
     BOOLEAN hasVisibleContent = FALSE;
 
     if (!String || String->Length == 0)
@@ -6676,7 +6939,53 @@ BOOLEAN PhIsControlOrFormattingString(
 
     length = String->Length / sizeof(WCHAR);
 
-    for (SIZE_T i = 0; i < length; i++)
+    if (length == 0)
+        return FALSE;
+
+    // Preserve the cheap early rejection for control characters at the start.
+    if (PhIsControlOrFormattingUnicodeChar(String->Buffer[0]))
+        return FALSE;
+    hasVisibleContent = !PhIsWhiteSpaceUnicodeChar(String->Buffer[0]);
+    i = 1;
+
+#ifndef _ARM64_
+    if (PhHasAVX && length >= 16)
+    {
+        while (length - i >= 16)
+        {
+            __m256i value = _mm256_loadu_si256((const __m256i*)(String->Buffer + i));
+            __m256i mask = ControlMask256(value);
+            ULONG bits = (ULONG)_mm256_movemask_epi8(mask);
+            if (bits)
+            {
+                PhZeroUpper();
+                return FALSE;
+            }
+            if ((ULONG)_mm256_movemask_epi8(_mm256_cmpeq_epi16(value, _mm256_set1_epi16(L' '))) != 0xffffffff)
+                hasVisibleContent = TRUE;
+            i += 16;
+        }
+        PhZeroUpper();
+    }
+#endif
+    if (PhHasIntrinsics)
+    {
+        while (length - i >= 8)
+        {
+            PH_INT128 value = PhLoadINT128U((PLONG)(String->Buffer + i));
+            PH_INT128 mask = ControlMask128(value);
+            ULONG bits = (ULONG)PhMoveMaskINT128by8(mask);
+            if (bits)
+            {
+                return FALSE;
+            }
+            if ((ULONG)PhMoveMaskINT128by8(PhCompareEqINT128by16(value, PhSetINT128by16(L' '))) != 0xffff)
+                hasVisibleContent = TRUE;
+            i += 8;
+        }
+    }
+
+    for (; i < length; i++)
     {
         WCHAR c = String->Buffer[i];
 
@@ -6711,6 +7020,7 @@ ULONG PhFilterControlOrFormattingString(
     )
 {
     SIZE_T length;
+    SIZE_T i = 0;
     ULONG replaced = 0;
 
     if (!String || String->Length == 0)
@@ -6718,7 +7028,57 @@ ULONG PhFilterControlOrFormattingString(
 
     length = String->Length / sizeof(WCHAR);
 
-    for (SIZE_T i = 0; i < length; i++)
+#ifndef _ARM64_
+    if (PhHasAVX && length >= 16)
+    {
+        while (length - i >= 16)
+        {
+            __m256i value = _mm256_loadu_si256((const __m256i*)(String->Buffer + i));
+            __m256i mask = ControlMask256(value);
+            ULONG bits = (ULONG)_mm256_movemask_epi8(mask);
+            if (bits)
+            {
+                _mm256_storeu_si256((__m256i*)(String->Buffer + i), _mm256_or_si256(
+                    _mm256_and_si256(mask, _mm256_set1_epi16(PH_UNICODE_REPLACEMENT_CHARACTER)),
+                    _mm256_andnot_si256(mask, value)));
+                // One of the two mask bits per WCHAR is sufficient.
+                bits &= 0x55555555;
+                while (bits)
+                {
+                    bits &= bits - 1;
+                    replaced++;
+                }
+            }
+            i += 16;
+        }
+        PhZeroUpper();
+    }
+#endif
+    if (PhHasIntrinsics)
+    {
+        while (length - i >= 8)
+        {
+            PH_INT128 value = PhLoadINT128U((PLONG)(String->Buffer + i));
+            PH_INT128 mask = ControlMask128(value);
+            ULONG bits = (ULONG)PhMoveMaskINT128by8(mask);
+            if (bits)
+            {
+                PhStoreINT128U((PLONG)(String->Buffer + i), PhOrINT128(
+                    PhAndINT128(mask, PhSetINT128by16(PH_UNICODE_REPLACEMENT_CHARACTER)),
+                    PhAndNotINT128(mask, value)));
+                // One of the two mask bits per WCHAR is sufficient.
+                bits &= 0x55555555;
+                while (bits)
+                {
+                    bits &= bits - 1;
+                    replaced++;
+                }
+            }
+            i += 8;
+        }
+    }
+
+    for (; i < length; i++)
     {
         if (PhIsControlOrFormattingUnicodeChar(String->Buffer[i]))
         {

@@ -14,6 +14,7 @@
 #include <guisupp.h>
 #include <graphbar.h>
 #include <math.h>
+#include <uxtheme.h>
 
 #define PH_GRAPHBAR_SEGMENT_COUNT 5
 #define PH_GRAPHBAR_BAR_HEIGHT 18
@@ -116,7 +117,7 @@ VOID PhpGraphBarFillRect(
     )
 {
     SetDCBrushColor(hdc, Color);
-    FillRect(hdc, Rect, PhGetStockBrush(DC_BRUSH));
+    FillRect(hdc, Rect, PhStockDcBrush);
 }
 
 VOID PhpGraphBarFormatSize(
@@ -202,6 +203,7 @@ VOID PhpGraphBarDrawMemory(
     )
 {
     PH_BUFFERED_PAINT bufferedPaint;
+    PH_PAINTPARAMS paintParams = { sizeof(PH_PAINTPARAMS), BPPF_NOCLIP };
     HDC hdc;
     BOOLEAN buffered;
     INT savedDc;
@@ -211,7 +213,7 @@ VOID PhpGraphBarDrawMemory(
     LONG widths[PH_GRAPHBAR_SEGMENT_COUNT];
     LONG x;
 
-    buffered = PhBeginBufferedPaint(TargetHdc, ClientRect, PHBF_TOPDOWNDIB, NULL, &bufferedPaint, &hdc);
+    buffered = PhBeginBufferedPaint(TargetHdc, ClientRect, PHBF_TOPDOWNDIB, &paintParams, &bufferedPaint, &hdc);
 
     if (!buffered)
         hdc = TargetHdc;
@@ -282,7 +284,7 @@ VOID PhpGraphBarEnsureTooltip(
         0,
         WindowHandle,
         NULL,
-        NULL,
+        NtCurrentImageBase(),
         NULL
         );
 
@@ -488,13 +490,28 @@ VOID PhpGraphBarOnPaint(
 
     if (hdc = BeginPaint(WindowHandle, &paintStruct))
     {
-        GetClientRect(WindowHandle, &clientRect);
+        PH_BUFFERED_PAINT bufferedPaint;
+        PH_PAINTPARAMS paintParams = { sizeof(PH_PAINTPARAMS), BPPF_NOCLIP };
+        HDC bufferDc;
 
+        PhGetClientRect(WindowHandle, &clientRect);
         PhpGraphBarQueryMemory(WindowHandle, Context);
 
-        if (!PhpGraphBarNotifyDraw(WindowHandle, Context, hdc, &clientRect))
+        if (PhBeginBufferedPaint(hdc, &clientRect, PHBF_DIB, &paintParams, &bufferedPaint, &bufferDc))
         {
-            PhpGraphBarDrawMemory(Context, hdc, &clientRect);
+            if (!PhpGraphBarNotifyDraw(WindowHandle, Context, bufferDc, &clientRect))
+            {
+                PhpGraphBarDrawMemory(Context, bufferDc, &clientRect);
+            }
+
+            PhEndBufferedPaint(&bufferedPaint, TRUE);
+        }
+        else
+        {
+            if (!PhpGraphBarNotifyDraw(WindowHandle, Context, hdc, &clientRect))
+            {
+                PhpGraphBarDrawMemory(Context, hdc, &clientRect);
+            }
         }
 
         EndPaint(WindowHandle, &paintStruct);
@@ -588,7 +605,7 @@ LRESULT CALLBACK PhGraphBarWndProc(
                 getTooltipText.Header.idFrom = context->Id;
                 getTooltipText.Header.code = GBN_GETTOOLTIPTEXT;
                 getTooltipText.CursorX = context->LastCursorLocation.x;
-                GetClientRect(WindowHandle, &getTooltipText.Rect);
+                PhGetClientRect(WindowHandle, &getTooltipText.Rect);
 
                 // Ask the owner first, then fall back to the default text.
                 if (context->Callback)

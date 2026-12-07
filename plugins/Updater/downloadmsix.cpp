@@ -20,6 +20,7 @@
 //
 
 #include "updater.h"
+#include <utility>
 
 #include <roapi.h>
 #include <wrl.h>
@@ -58,8 +59,8 @@ NTSTATUS UpdaterMsixNtStatusFromHResult(
         ClearFlag(Result, FACILITY_NT_BIT); // reverse HRESULT_FROM_NT (dmex)
     }
     else if (
-        HRESULT_FACILITY(Result) == FACILITY_WIN32 ||
-        HRESULT_FACILITY(Result) == FACILITY_WINDOWS
+        std::cmp_equal(HRESULT_FACILITY(Result), FACILITY_WIN32) ||
+        std::cmp_equal(HRESULT_FACILITY(Result), FACILITY_WINDOWS)
         )
     {
         Result = PhDosErrorToNtStatus(HRESULT_CODE(Result));
@@ -127,7 +128,7 @@ HRESULT UpdaterMsixCheckStoreUpdates(
     if (HR_FAILED(status))
         goto CleanupExit;
 
-    if (updateCount > 0)
+    if (std::cmp_greater(updateCount, 0))
     {
         *UpdateAvailable = TRUE;
         UpdaterMsixClearStoreUpdates();

@@ -14,11 +14,57 @@
 #include <wincrypt.h>
 #include <phcrypt.h>
 #include <mapimg.h>
+#include <phintrin.h>
 
 #define AT_READ_MEMORY_MAX (64 * 1024)
 #define AT_SEARCH_DEFAULT_RESULTS 100
 #define AT_SEARCH_MAX_RESULTS 1000
 #define AT_SEARCH_MAX_PATTERN 256
+
+static SIZE_T AtpFindPatternCandidate(
+    _In_reads_bytes_(Count) PUCHAR Buffer,
+    _In_ SIZE_T Count,
+    _In_ SIZE_T Start,
+    _In_reads_bytes_(PatternLength) PUCHAR Pattern,
+    _In_ ULONG PatternLength
+    )
+{
+#ifndef _ARM64_
+    if (PhHasAVX && Count - Start >= 32)
+    {
+        __m256i firstByte = _mm256_set1_epi8((CHAR)Pattern[0]);
+        __m256i lastByte = _mm256_set1_epi8((CHAR)Pattern[PatternLength - 1]);
+
+        while (Count - Start >= 32)
+        {
+            __m256i first = _mm256_loadu_si256((__m256i const*)(Buffer + Start));
+            __m256i last = _mm256_loadu_si256((__m256i const*)(Buffer + Start + PatternLength - 1));
+            ULONG mask = (ULONG)_mm256_movemask_epi8(_mm256_and_si256(
+                _mm256_cmpeq_epi8(first, firstByte),
+                _mm256_cmpeq_epi8(last, lastByte)));
+
+            if (mask)
+            {
+                ULONG index;
+
+                _BitScanForward(&index, mask);
+                _mm256_zeroupper();
+                return Start + index;
+            }
+
+            Start += 32;
+        }
+
+        _mm256_zeroupper();
+    }
+#endif
+
+    while (Start < Count &&
+        (Buffer[Start] != Pattern[0] || Buffer[Start + PatternLength - 1] != Pattern[PatternLength - 1]))
+        Start++;
+
+    return Start;
+}
 
 PCWSTR AtpVerifyResultText(
     _In_ VERIFY_RESULT Result
@@ -119,7 +165,7 @@ PPH_STRING AtpGetCertificateSerialNumber(
         return NULL;
 
     // Two hex digits a byte, over a length the certificate chose.
-    if (!NT_SUCCESS(RtlSizeTMult(serial->cbData, 2 * sizeof(WCHAR), &length)))
+    if (!NT_SUCCESS(RtlSIZETMult(serial->cbData, 2 * sizeof(WCHAR), &length)))
         return NULL;
 
     string = PhCreateStringEx(NULL, length);
@@ -191,18 +237,27 @@ BOOLEAN AtpHasEmbeddedSignature(
 
     *Known = TRUE;
 
-    if (mappedImage.Signature == IMAGE_DOS_SIGNATURE)
+    __try
     {
-        *IsImage = TRUE;
+        if (mappedImage.Signature == IMAGE_DOS_SIGNATURE)
+        {
+            *IsImage = TRUE;
 
-        if (mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
-        {
-            embedded = mappedImage.NtHeaders64->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].Size != 0;
+            if (mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+            {
+                embedded = mappedImage.NtHeaders64->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].Size != 0;
+            }
+            else if (mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
+            {
+                embedded = mappedImage.NtHeaders32->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].Size != 0;
+            }
         }
-        else if (mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC)
-        {
-            embedded = mappedImage.NtHeaders32->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY].Size != 0;
-        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        *Known = FALSE;
+        *IsImage = FALSE;
+        embedded = FALSE;
     }
 
     PhUnloadMappedImage(&mappedImage);
@@ -764,7 +819,7 @@ VOID AtpGetImageInfo(
     USHORT dllCharacteristics;
     VERIFY_RESULT verifyResult;
     PPH_STRING signer = NULL;
-    PVOID structured;
+    PVOID structured = NULL;
     PVOID sectionArray;
     ULONG sections;
     USHORT i;
@@ -842,40 +897,48 @@ VOID AtpGetImageInfo(
         return;
     }
 
-    ntHeaders = mappedImage.NtHeaders;
-    is64 = mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
-
-    structured = PhCreateJsonObject();
-    AtJsonAddString(structured, "path", path);
-    AtJsonAddStringZ(structured, "machine", AtMachineString(ntHeaders->FileHeader.Machine));
-    PhAddJsonObjectBoolean(structured, "is_64bit", is64);
-
-    if (is64)
+    __try
     {
-        PIMAGE_OPTIONAL_HEADER64 opt = &mappedImage.NtHeaders64->OptionalHeader;
+        ntHeaders = mappedImage.NtHeaders;
+        is64 = mappedImage.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC;
 
-        subsystem = opt->Subsystem;
-        dllCharacteristics = opt->DllCharacteristics;
-        entryPoint = opt->AddressOfEntryPoint;
-        imageBase = opt->ImageBase;
-        sizeOfImage = opt->SizeOfImage;
-        checkSum = opt->CheckSum;
+        structured = PhCreateJsonObject();
+        AtJsonAddString(structured, "path", path);
+        AtJsonAddStringZ(structured, "machine", AtMachineString(ntHeaders->FileHeader.Machine));
+        PhAddJsonObjectBoolean(structured, "is_64bit", is64);
+
+        if (is64)
+        {
+            PIMAGE_OPTIONAL_HEADER64 opt = &mappedImage.NtHeaders64->OptionalHeader;
+
+            subsystem = opt->Subsystem;
+            dllCharacteristics = opt->DllCharacteristics;
+            entryPoint = opt->AddressOfEntryPoint;
+            imageBase = opt->ImageBase;
+            sizeOfImage = opt->SizeOfImage;
+            checkSum = opt->CheckSum;
+        }
+        else
+        {
+            PIMAGE_OPTIONAL_HEADER32 opt = &mappedImage.NtHeaders32->OptionalHeader;
+
+            subsystem = opt->Subsystem;
+            dllCharacteristics = opt->DllCharacteristics;
+            entryPoint = opt->AddressOfEntryPoint;
+            imageBase = opt->ImageBase;
+            sizeOfImage = opt->SizeOfImage;
+            checkSum = opt->CheckSum;
+        }
+
+        timeStamp = ntHeaders->FileHeader.TimeDateStamp;
     }
-    else
+    __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        PIMAGE_OPTIONAL_HEADER32 opt = &mappedImage.NtHeaders32->OptionalHeader;
-
-        subsystem = opt->Subsystem;
-        dllCharacteristics = opt->DllCharacteristics;
-        entryPoint = opt->AddressOfEntryPoint;
-        imageBase = opt->ImageBase;
-        sizeOfImage = opt->SizeOfImage;
-        checkSum = opt->CheckSum;
+        status = GetExceptionCode();
+        goto CleanupImage;
     }
 
     AtJsonAddStringZ(structured, "subsystem", AtSubsystemString(subsystem));
-
-    timeStamp = ntHeaders->FileHeader.TimeDateStamp;
 
     if (timeStamp)
     {
@@ -898,14 +961,26 @@ VOID AtpGetImageInfo(
     AtJsonAddFlagStrings(structured, "dll_characteristics", dllCharacteristics, dllFlags, (CONST PWSTR*)dllNames, RTL_NUMBER_OF(dllFlags));
 
     sectionArray = PhCreateJsonArray();
+    PhAddJsonObjectValue(structured, "sections", sectionArray);
 
     for (i = 0; i < mappedImage.NumberOfSections; i++)
     {
-        PIMAGE_SECTION_HEADER section = &mappedImage.Sections[i];
+        IMAGE_SECTION_HEADER sectionCopy;
+        PIMAGE_SECTION_HEADER section = &sectionCopy;
+
+        __try
+        {
+            RtlCopyMemory(&sectionCopy, &mappedImage.Sections[i], sizeof(sectionCopy));
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            status = GetExceptionCode();
+            goto CleanupImage;
+        }
         CHAR name[IMAGE_SIZEOF_SHORT_NAME + 1];
         PVOID row;
 
-        memcpy(name, section->Name, IMAGE_SIZEOF_SHORT_NAME);
+        RtlCopyMemory(name, section->Name, IMAGE_SIZEOF_SHORT_NAME);
         name[IMAGE_SIZEOF_SHORT_NAME] = ANSI_NULL;
 
         row = PhCreateJsonObject();
@@ -917,13 +992,10 @@ VOID AtpGetImageInfo(
         PhAddJsonArrayObject(sectionArray, row);
     }
 
-    PhAddJsonObjectValue(structured, "sections", sectionArray);
     PhAddJsonObjectUInt64(structured, "section_count", mappedImage.NumberOfSections);
 
     // Everything past the summary, and only what was asked for.
     AtAddImageSections(structured, &mappedImage, path, sections, Call);
-
-    PhUnloadMappedImage(&mappedImage);
 
     verifyResult = PhVerifyFile(PhGetString(path), &signer);
     AtJsonAddStringZ(structured, "verify_result", AtpVerifyResultText(verifyResult));
@@ -931,7 +1003,12 @@ VOID AtpGetImageInfo(
     PhClearReference(&signer);
 
     Result->StructuredContent = structured;
+    structured = NULL;
 
+CleanupImage:
+    PhUnloadMappedImage(&mappedImage);
+    if (structured) PhFreeJsonObject(structured);
+    if (!NT_SUCCESS(status)) AtSetToolStatusError(Result, status, L"Reading the image");
     PhDereferenceObject(path);
 }
 
@@ -946,8 +1023,18 @@ VOID AtpRenderBytes(
     PSTR ascii;
     SIZE_T i;
 
-    hex = PhAllocate(Size * 2 + 1);
-    ascii = PhAllocate(Size + 1);
+    SIZE_T hexSize;
+    SIZE_T asciiSize;
+
+    if (!NT_SUCCESS(RtlSizeTMult(Size, 2, &hexSize)) ||
+        !NT_SUCCESS(RtlSizeTAdd(hexSize, 1, &hexSize)) ||
+        !NT_SUCCESS(RtlSizeTAdd(Size, 1, &asciiSize)))
+    {
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+    }
+
+    hex = PhAllocate(hexSize);
+    ascii = PhAllocate(asciiSize);
 
     for (i = 0; i < Size; i++)
     {
@@ -1088,14 +1175,14 @@ BOOLEAN AtpBuildSearchPattern(
         if (bytes)
         {
             count = (ULONG)min(bytes->Length, AT_SEARCH_MAX_PATTERN);
-            memcpy(Pattern, bytes->Buffer, count);
+            RtlCopyMemory(Pattern, bytes->Buffer, count);
             PhDereferenceObject(bytes);
         }
     }
     else
     {
         count = (ULONG)min(utf16->Length, AT_SEARCH_MAX_PATTERN);
-        memcpy(Pattern, utf16->Buffer, count);
+        RtlCopyMemory(Pattern, utf16->Buffer, count);
     }
 
     if (count == 0)
@@ -1207,8 +1294,12 @@ VOID AtpSearchProcessMemory(
                 unreadableBytes += chunk - read;
 
             {
-                for (i = 0; i + patternLength <= read; i++)
+                for (i = 0; i <= read - patternLength; i++)
                 {
+                    i = AtpFindPatternCandidate(buffer, read - patternLength + 1, i, pattern, patternLength);
+                    if (i > read - patternLength)
+                        break;
+
                     if (memcmp((PUCHAR)buffer + i, pattern, patternLength) == 0)
                     {
                         PH_FORMAT format[2];

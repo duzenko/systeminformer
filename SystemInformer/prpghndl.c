@@ -333,23 +333,27 @@ NTSTATUS PhpProcessHandleOpenCallback(
 
     if (KsiLevel() >= KphLevelMax)
     {
-        // Try limited-information first when allowed by KSI.
-        if (NT_SUCCESS(status = PhOpenProcess(
-            &processHandle,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-            context->ProcessId
-            )))
+        PPH_PROCESS_ITEM processItem;
+
+        // Try the process item query handle first when allowed by KSI.
+        if (processItem = PhReferenceProcessItem(context->ProcessId))
         {
-            status = NtDuplicateObject(
-                processHandle,
-                context->HandleItem->Handle,
-                NtCurrentProcess(),
-                Handle,
-                DesiredAccess,
-                0,
-                0
-                );
-            NtClose(processHandle);
+            status = STATUS_INVALID_HANDLE;
+
+            if (processItem->QueryHandle)
+            {
+                status = NtDuplicateObject(
+                    processItem->QueryHandle,
+                    context->HandleItem->Handle,
+                    NtCurrentProcess(),
+                    Handle,
+                    DesiredAccess,
+                    0,
+                    0
+                    );
+            }
+
+            PhDereferenceObject(processItem);
 
             if (NT_SUCCESS(status))
                 return status;
@@ -897,7 +901,7 @@ INT_PTR CALLBACK PhpProcessHandlesDlgProc(
         {
             if (LOWORD(wParam) == 'K')
             {
-                if (GetKeyState(VK_CONTROL) < 0)
+                if (PhGetKeyState(VK_CONTROL))
                 {
                     SetFocus(handlesContext->SearchWindowHandle);
                     return TRUE;
@@ -966,7 +970,7 @@ INT_PTR CALLBACK PhpProcessHandlesDlgProc(
                     TreeNew_SetEmptyText(handlesContext->TreeNewHandle, &handlesContext->ErrorMessage->sr, 0);
                 }
 
-                InvalidateRect(handlesContext->TreeNewHandle, NULL, FALSE);
+                PhInvalidateRect(handlesContext->TreeNewHandle, NULL, FALSE);
             }
 
             if (count != 0)

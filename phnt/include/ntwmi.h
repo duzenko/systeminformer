@@ -134,6 +134,18 @@ typedef ULONG64 CONTROLTRACE_ID;
 
 #define EVENT_HEADER_SIZE_MASK              0x0000FFFF
 
+#define EVENT_HEADER_FLAG_EXTENDED_INFO         0x0001
+#define EVENT_HEADER_FLAG_PRIVATE_SESSION       0x0002
+#define EVENT_HEADER_FLAG_STRING_ONLY           0x0004
+#define EVENT_HEADER_FLAG_TRACE_MESSAGE         0x0008
+#define EVENT_HEADER_FLAG_NO_CPUTIME            0x0010
+#define EVENT_HEADER_FLAG_32_BIT_HEADER         0x0020
+#define EVENT_HEADER_FLAG_64_BIT_HEADER         0x0040
+#define EVENT_HEADER_FLAG_DECODE_GUID           0x0080 // ProviderId is decode GUID.
+#define EVENT_HEADER_FLAG_CLASSIC_HEADER        0x0100
+#define EVENT_HEADER_FLAG_PROCESSOR_INDEX       0x0200
+#define EVENT_HEADER_FLAG_RESERVED1             0x0400
+
 #define SYSTEM_TRACE_VERSION                 2
 
 //
@@ -190,10 +202,10 @@ typedef ULONG64 CONTROLTRACE_ID;
 //
 // Set of Internal Flags passed to the Logger via ClientContext during StartTrace
 //
-#define EVENT_TRACE_CLOCK_RAW           0  // Use Raw timestamp
-#define EVENT_TRACE_CLOCK_PERFCOUNTER   1  // Use HighPerfClock (Default)
-#define EVENT_TRACE_CLOCK_SYSTEMTIME    2  // Use SystemTime
-#define EVENT_TRACE_CLOCK_CPUCYCLE      3  // Use CPU cycle counter
+#define EVENT_TRACE_CLOCK_RAW           0x00000000  // Use Raw timestamp
+#define EVENT_TRACE_CLOCK_PERFCOUNTER   0x00000001  // Use HighPerfClock (Default)
+#define EVENT_TRACE_CLOCK_SYSTEMTIME    0x00000002  // Use SystemTime
+#define EVENT_TRACE_CLOCK_CPUCYCLE      0x00000003  // Use CPU cycle counter
 #define EVENT_TRACE_CLOCK_MAX           4  // Max number of clock types
 
 //
@@ -897,10 +909,10 @@ PerfIsGroupOnInGroupMask(
 #define PERFINFO_LOG_TYPE_FILENAME_DELETE           (EVENT_TRACE_GROUP_FILE | 0x23) // PERFINFO_FILEOBJECT_INFORMATION
 #define PERFINFO_LOG_TYPE_FILENAME_RUNDOWN          (EVENT_TRACE_GROUP_FILE | 0x24) // PERFINFO_FILENAME_RUNDOWN_INFORMATION
 
-#define PERFINFO_LOG_TYPE_MAPFILE                   (EVENT_TRACE_GROUP_FILE | 0x25) // PERFINFO_PFMAPPED_SECTION_INFORMATION
-#define PERFINFO_LOG_TYPE_UNMAPFILE                 (EVENT_TRACE_GROUP_FILE | 0x26) // PERFINFO_PFMAPPED_SECTION_INFORMATION
-#define PERFINFO_LOG_TYPE_MAPFILE_DC_START          (EVENT_TRACE_GROUP_FILE | 0x27) // PERFINFO_PFMAPPED_SECTION_INFORMATION
-#define PERFINFO_LOG_TYPE_MAPFILE_DC_END            (EVENT_TRACE_GROUP_FILE | 0x28) // PERFINFO_PFMAPPED_SECTION_INFORMATION
+#define PERFINFO_LOG_TYPE_MAPFILE                   (EVENT_TRACE_GROUP_FILE | 0x25) // ETW_FILEIO_MAPFILE_V2
+#define PERFINFO_LOG_TYPE_UNMAPFILE                 (EVENT_TRACE_GROUP_FILE | 0x26) // ETW_FILEIO_MAPFILE_V2
+#define PERFINFO_LOG_TYPE_MAPFILE_DC_START          (EVENT_TRACE_GROUP_FILE | 0x27) // ETW_FILEIO_MAPFILE_V2
+#define PERFINFO_LOG_TYPE_MAPFILE_DC_END            (EVENT_TRACE_GROUP_FILE | 0x28) // ETW_FILEIO_MAPFILE_V2
 
 #define PERFINFO_LOG_TYPE_FILE_IO_CREATE            (EVENT_TRACE_GROUP_FILE | 0x40) // PERFINFO_FILE_CREATE
 #define PERFINFO_LOG_TYPE_FILE_IO_CLEANUP           (EVENT_TRACE_GROUP_FILE | 0x41) // PERFINFO_FILE_SIMPLE_OPERATION
@@ -5080,6 +5092,25 @@ typedef struct _PERFINFO_PFMAPPED_SECTION_OBJECT_INFORMATION
     PVOID RangeBase;
 } PERFINFO_PFMAPPED_SECTION_OBJECT_INFORMATION, *PPERFINFO_PFMAPPED_SECTION_OBJECT_INFORMATION;
 
+/**
+ * The ETW_FILEIO_MAPFILE_V2 structure is the payload of the FileIo_V2_MapFile event
+ * (PERFINFO_LOG_TYPE_MAPFILE, PERFINFO_LOG_TYPE_UNMAPFILE, PERFINFO_LOG_TYPE_MAPFILE_DC_START
+ * and PERFINFO_LOG_TYPE_MAPFILE_DC_END; EVENT_TRACE_GROUP_FILE | 0x25..0x28).
+ *
+ * \remarks Layout verified from ntoskrnl!MiFillMapFileInfo (x64).
+ * The Windows SDK km\\wmicore.mof definition of FileIo_V2_MapFile is incorrect: it omits ByteOffset,
+ * which breaks WMI decoding and event parsing because ProcessId is placed at +0x20 instead of the real +0x28.
+ */
+typedef struct _ETW_FILEIO_MAPFILE_V2
+{
+    PVOID ViewBase;         // User-mode base address of the mapped view.
+    PVOID FileObject;       // Kernel FILE_OBJECT pointer.
+    ULONGLONG MiscInfo;     // Miscellaneous mapping information.
+    SIZE_T ViewSize;        // Size of the mapped view, in bytes.
+    ULONGLONG ByteOffset;   // Starting offset into the file.
+    ULONG ProcessId;        // Identifier of the owning process.
+} ETW_FILEIO_MAPFILE_V2, *PETW_FILEIO_MAPFILE_V2;
+
 //
 // Sample profile
 //
@@ -5274,12 +5305,22 @@ typedef struct _PERFINFO_PAGE_RANGE_IDENTITY
     };
     union
     {
-        PVOID ProtoPteAddress;              // Used for large page PFMapped sections.
-        ULONG_PTR PageFrameIndex;           // Used for DriverLocked/UserPhysical Mdls.
-        PVOID VirtualAddress;               // Used otherwise.
+        PVOID ProtoPteAddress;              // Large page PFMapped sections.
+        ULONG_PTR PageFrameIndex;           // DriverLocked/UserPhysical Mdls, and WS rundown.
     };
     SIZE_T PageCount;                       // Number of pages.
+    PVOID VirtualAddress;                   // Page virtual address (set by MiQueryLeafPte).
 } PERFINFO_PAGE_RANGE_IDENTITY, *PPERFINFO_PAGE_RANGE_IDENTITY;
+
+// WsShareable / PFN-info rundown events (e.g. PERFINFO_LOG_TYPE_WSSHAREABLE_RUNDOWN, EVENT_TRACE_GROUP_MEMORY | 0x84):
+// { ProcessId, Count } header followed by Count PERFINFO_PAGE_RANGE_IDENTITY records.
+// Verified against ntoskrnl!EtwLogPfnInfoRundown. ProcessId/Count are qword-sized.
+typedef struct _PERFINFO_PAGE_RANGE_RUNDOWN
+{
+    ULONGLONG ProcessId;                    // Owning process id (0xFFFFFFFF for system)
+    ULONGLONG Count;                        // Number of Ranges entries in this event
+    PERFINFO_PAGE_RANGE_IDENTITY Ranges[ANYSIZE_ARRAY];
+} PERFINFO_PAGE_RANGE_RUNDOWN, *PPERFINFO_PAGE_RANGE_RUNDOWN;
 
 typedef PERFINFO_PAGE_RANGE_IDENTITY PERFINFO_PHYSICAL_MEMORY_INFORMATION, *PPERFINFO_PHYSICAL_MEMORY_INFORMATION;
 
@@ -6466,7 +6507,7 @@ typedef struct _ETW_UMGL_KEY
 #define PREPARE_ETW_TRACE_HEADER_GUID(Header, EventStruct, EventType, EventGuid, LoggerId) \
     (Header)->Size = sizeof(EventStruct); \
     (Header)->Class.Type = (EventType); \
-    RtlCopyMemory(&((Header)->Guid), (EventGuid), sizeof(*(EventGuid))); \
+    RtlCopyMemory(&((Header)->Guid), (EventGuid), sizeof(*(EventGuid)));
 
 // Used with OpenTrace(), prevents conversion of TimeStamps to UTC
 #define EVENT_TRACE_USE_RAWTIMESTAMP 0x00000002
@@ -7686,12 +7727,15 @@ WmiQueryAllDataW(
     );
 
 /**
- * The WmiQueryAllDataMultipleA routine queries all data for multiple WMI data blocks (ANSI).
+ * The WmiQueryAllDataMultipleA routine queries multiple WMI blocks into caller storage. HandleCount must be
+ * 1 through 4095 on the inspected client; zero or 4096 rejects before handle-array access. InOutBufferSize
+ * is bytes. Short storage uses an internal sizing buffer; NULL output is supported for a zero-capacity
+ * sizing request.
  *
- * \param HandleList An array of handles to WMI data blocks.
+ * \param HandleList An array of WMI data block handles.
  * \param HandleCount The number of handles in HandleList.
- * \param InOutBufferSize A pointer to a variable specifying buffer size and receiving required size.
- * \param OutBuffer A pointer to the buffer receiving the query results.
+ * \param InOutBufferSize Input buffer capacity and output required size, in bytes.
+ * \param OutBuffer Optional buffer that receives the queried data.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7701,16 +7745,19 @@ WmiQueryAllDataMultipleA(
     _In_reads_(HandleCount) PHANDLE HandleList,
     _In_ ULONG HandleCount,
     _Inout_ PULONG InOutBufferSize,
-    _Out_writes_bytes_(*InOutBufferSize) PVOID OutBuffer
+    _Out_writes_bytes_opt_(*InOutBufferSize) PVOID OutBuffer
     );
 
 /**
- * The WmiQueryAllDataMultipleW routine queries all data for multiple WMI data blocks (Unicode).
+ * The WmiQueryAllDataMultipleW routine queries multiple WMI blocks into caller storage. HandleCount must be
+ * 1 through 4095 on the inspected client; zero or 4096 rejects before handle-array access. InOutBufferSize
+ * is bytes. Short storage uses an internal sizing buffer; NULL output is supported for a zero-capacity
+ * sizing request.
  *
- * \param HandleList An array of handles to WMI data blocks.
+ * \param HandleList An array of WMI data block handles.
  * \param HandleCount The number of handles in HandleList.
- * \param InOutBufferSize A pointer to a variable specifying buffer size and receiving required size.
- * \param OutBuffer A pointer to the buffer receiving the query results.
+ * \param InOutBufferSize Input buffer capacity and output required size, in bytes.
+ * \param OutBuffer Optional buffer that receives the queried data.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7720,7 +7767,7 @@ WmiQueryAllDataMultipleW(
     _In_reads_(HandleCount) PHANDLE HandleList,
     _In_ ULONG HandleCount,
     _Inout_ PULONG InOutBufferSize,
-    _Out_writes_bytes_(*InOutBufferSize) PVOID OutBuffer
+    _Out_writes_bytes_opt_(*InOutBufferSize) PVOID OutBuffer
     );
 
 /**
@@ -7804,13 +7851,16 @@ WmiQuerySingleInstanceMultipleA(
     );
 
 /**
- * The WmiSetSingleInstanceA routine sets the data for a single instance of a WMI data block (ANSI).
+ * The WmiSetSingleInstanceA routine writes WMI instance data. Version is copied into WNODE_HEADER.Version at
+ * byte offset 8 (the ANSI wrapper forwards it), so it is not unused Reserved padding. Provider
+ * interpretation is not established here. NULL instance name or value buffer is rejected; a non-NULL
+ * zero-length value is distinct. Successful mutation was not exercised.
  *
- * \param DataBlockHandle A handle to a WMI data block.
- * \param InstanceName The name of the instance to set.
- * \param Reserved Reserved; must be zero.
- * \param ValueBufferSize The size of ValueBuffer in bytes.
- * \param ValueBuffer A pointer to the buffer containing new instance data.
+ * \param DataBlockHandle Handle to the WMI data block.
+ * \param InstanceName ANSI name of the instance to update.
+ * \param Version Value copied into WNODE_HEADER.Version.
+ * \param ValueBufferSize Size of ValueBuffer in bytes.
+ * \param ValueBuffer Instance data to write.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7819,19 +7869,22 @@ NTAPI
 WmiSetSingleInstanceA(
     _In_ HANDLE DataBlockHandle,
     _In_ PCSTR InstanceName,
-    _In_ ULONG Reserved,
+    _In_ ULONG Version,
     _In_ ULONG ValueBufferSize,
     _In_reads_bytes_(ValueBufferSize) PVOID ValueBuffer
     );
 
 /**
- * The WmiSetSingleInstanceW routine sets the data for a single instance of a WMI data block (Unicode).
+ * The WmiSetSingleInstanceW routine writes WMI instance data. Version is copied into WNODE_HEADER.Version at
+ * byte offset 8 (the ANSI wrapper forwards it), so it is not unused Reserved padding. Provider
+ * interpretation is not established here. NULL instance name or value buffer is rejected; a non-NULL
+ * zero-length value is distinct. Successful mutation was not exercised.
  *
- * \param DataBlockHandle A handle to a WMI data block.
- * \param InstanceName The name of the instance to set.
- * \param Reserved Reserved; must be zero.
- * \param ValueBufferSize The size of ValueBuffer in bytes.
- * \param ValueBuffer A pointer to the buffer containing new instance data.
+ * \param DataBlockHandle Handle to the WMI data block.
+ * \param InstanceName Unicode name of the instance to update.
+ * \param Version Value copied into WNODE_HEADER.Version.
+ * \param ValueBufferSize Size of ValueBuffer in bytes.
+ * \param ValueBuffer Instance data to write.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7840,20 +7893,23 @@ NTAPI
 WmiSetSingleInstanceW(
     _In_ HANDLE DataBlockHandle,
     _In_ PCWSTR InstanceName,
-    _In_ ULONG Reserved,
+    _In_ ULONG Version,
     _In_ ULONG ValueBufferSize,
     _In_reads_bytes_(ValueBufferSize) PVOID ValueBuffer
     );
 
 /**
- * The WmiSetSingleItemA routine sets the value of a single data item in a WMI instance (ANSI).
+ * The WmiSetSingleItemA routine writes a WMI instance item. Version is copied into WNODE_HEADER.Version at
+ * byte offset 8 (the ANSI wrapper forwards it), so it is not unused Reserved padding. Provider
+ * interpretation is not established here. NULL instance name or value buffer is rejected; a non-NULL
+ * zero-length value is distinct. Successful mutation was not exercised.
  *
- * \param DataBlockHandle A handle to a WMI data block.
- * \param InstanceName The name of the instance containing the item.
- * \param DataItemId The identifier of the data item to set.
- * \param Reserved Reserved; must be zero.
- * \param ValueBufferSize The size of ValueBuffer in bytes.
- * \param ValueBuffer A pointer to the buffer containing new item data.
+ * \param DataBlockHandle Handle to the WMI data block.
+ * \param InstanceName ANSI name of the instance to update.
+ * \param DataItemId Identifier of the item to update.
+ * \param Version Value copied into WNODE_HEADER.Version.
+ * \param ValueBufferSize Size of ValueBuffer in bytes.
+ * \param ValueBuffer Item data to write.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7863,20 +7919,23 @@ WmiSetSingleItemA(
     _In_ HANDLE DataBlockHandle,
     _In_ PCSTR InstanceName,
     _In_ ULONG DataItemId,
-    _In_ ULONG Reserved,
+    _In_ ULONG Version,
     _In_ ULONG ValueBufferSize,
     _In_reads_bytes_(ValueBufferSize) PVOID ValueBuffer
     );
 
 /**
- * The WmiSetSingleItemW routine sets the value of a single data item in a WMI instance (Unicode).
+ * The WmiSetSingleItemW routine writes a WMI instance item. Version is copied into WNODE_HEADER.Version at
+ * byte offset 8 (the ANSI wrapper forwards it), so it is not unused Reserved padding. Provider
+ * interpretation is not established here. NULL instance name or value buffer is rejected; a non-NULL
+ * zero-length value is distinct. Successful mutation was not exercised.
  *
- * \param DataBlockHandle A handle to a WMI data block.
- * \param InstanceName The name of the instance containing the item.
- * \param DataItemId The identifier of the data item to set.
- * \param Reserved Reserved; must be zero.
- * \param ValueBufferSize The size of ValueBuffer in bytes.
- * \param ValueBuffer A pointer to the buffer containing new item data.
+ * \param DataBlockHandle Handle to the WMI data block.
+ * \param InstanceName Unicode name of the instance to update.
+ * \param DataItemId Identifier of the item to update.
+ * \param Version Value copied into WNODE_HEADER.Version.
+ * \param ValueBufferSize Size of ValueBuffer in bytes.
+ * \param ValueBuffer Item data to write.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7886,21 +7945,24 @@ WmiSetSingleItemW(
     _In_ HANDLE DataBlockHandle,
     _In_ PCWSTR InstanceName,
     _In_ ULONG DataItemId,
-    _In_ ULONG Reserved,
+    _In_ ULONG Version,
     _In_ ULONG ValueBufferSize,
     _In_reads_bytes_(ValueBufferSize) PVOID ValueBuffer
     );
 
 /**
- * The WmiExecuteMethodA routine executes a method on a WMI instance (ANSI).
+ * The WmiExecuteMethodA routine executes a WMI provider method. InputBuffer may be NULL only when
+ * InputBufferSize is zero. Non- NULL OutputBuffer requires OutputBufferSize and a capacity below 0x80000000.
+ * The output size can report a required count without copying all data; this operation is not a read-only
+ * size query merely because output capacity is zero.
  *
- * \param MethodDataBlockHandle A handle to the WMI data block containing the method.
- * \param MethodInstanceName The name of the instance executing the method.
- * \param MethodId The identifier of the method to execute.
- * \param InputBufferSize The size of the input parameters in bytes.
- * \param InputBuffer Optional pointer to input parameters for the method.
- * \param OutputBufferSize Optional pointer specifying buffer size and receiving required size.
- * \param OutputBuffer Optional pointer receiving method output data.
+ * \param MethodDataBlockHandle Handle to the WMI method data block.
+ * \param MethodInstanceName ANSI name of the method instance.
+ * \param MethodId Identifier of the method to execute.
+ * \param InputBufferSize Size of InputBuffer in bytes.
+ * \param InputBuffer Optional method input data.
+ * \param OutputBufferSize Optional input capacity and output required size in bytes.
+ * \param OutputBuffer Optional buffer that receives method output.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -7917,15 +7979,18 @@ WmiExecuteMethodA(
     );
 
 /**
- * The WmiExecuteMethodW routine executes a method on a WMI instance (Unicode).
+ * The WmiExecuteMethodW routine executes a WMI provider method. InputBuffer may be NULL only when
+ * InputBufferSize is zero. Non- NULL OutputBuffer requires OutputBufferSize and a capacity below 0x80000000.
+ * The output size can report a required count without copying all data; this operation is not a read-only
+ * size query merely because output capacity is zero.
  *
- * \param MethodDataBlockHandle A handle to the WMI data block containing the method.
- * \param MethodInstanceName The name of the instance executing the method.
- * \param MethodId The identifier of the method to execute.
- * \param InputBufferSize The size of the input parameters in bytes.
- * \param InputBuffer Optional pointer to input parameters for the method.
- * \param OutputBufferSize Optional pointer specifying buffer size and receiving required size.
- * \param OutputBuffer Optional pointer receiving method output data.
+ * \param MethodDataBlockHandle Handle to the WMI method data block.
+ * \param MethodInstanceName Unicode name of the method instance.
+ * \param MethodId Identifier of the method to execute.
+ * \param InputBufferSize Size of InputBuffer in bytes.
+ * \param InputBuffer Optional method input data.
+ * \param OutputBufferSize Optional input capacity and output required size in bytes.
+ * \param OutputBuffer Optional buffer that receives method output.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -8013,10 +8078,12 @@ WmiNotificationRegistrationW(
     );
 
 /**
- * The WmiEnumerateGuids routine enumerates all WMI GUIDs registered on the system.
+ * The WmiEnumerateGuids routine enumerates WMI data-block GUIDs. GuidCount is input capacity and output
+ * total count. NULL GuidList with nonzero capacity is rejected. On ERROR_MORE_DATA (234), a prefix may have
+ * been copied; retry rather than treating output total as initialized entries.
  *
- * \param GuidList Optional pointer to a buffer receiving the array of GUIDs.
- * \param GuidCount A pointer to a variable specifying buffer capacity in GUIDs and receiving the count of returned GUIDs.
+ * \param GuidList Optional buffer that receives data block GUIDs.
+ * \param GuidCount Input capacity and output total number of GUIDs.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
@@ -8056,35 +8123,41 @@ typedef struct _MOFRESOURCEINFOW
 } MOFRESOURCEINFOW, *PMOFRESOURCEINFOW;
 
 /**
- * The WmiMofEnumerateResourcesW routine enumerates MOF resources attached to an open WMI device or driver (Unicode).
+ * The WmiMofEnumerateResourcesW routine enumerates registered MOF resource metadata, not one caller-supplied
+ * module. MofResourceHandle must be NULL on the inspected implementation; non-NULL rejects with
+ * ERROR_INVALID_PARAMETER (87) before enumeration. Successful output is a WMI-owned allocation released with
+ * WmiFreeBuffer.
  *
- * \param MofResourceHandle A handle to the MOF resource provider.
- * \param MofResourceCount Receives the count of MOF resource structures returned.
- * \param MofResourceInfo Receives a pointer to an array of MOFRESOURCEINFOW structures.
+ * \param MofResourceHandle Optional resource handle; must be NULL on the inspected implementation.
+ * \param MofResourceCount Receives the number of resources.
+ * \param MofResourceInfo Receives WMI-owned resource information to release with WmiFreeBuffer.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
 ULONG
 NTAPI
 WmiMofEnumerateResourcesW(
-    _In_ HANDLE MofResourceHandle,
+    _In_opt_ HANDLE MofResourceHandle,
     _Out_ PULONG MofResourceCount,
     _Outptr_result_buffer_(*MofResourceCount) PMOFRESOURCEINFOW *MofResourceInfo
     );
 
 /**
- * The WmiMofEnumerateResourcesA routine enumerates MOF resources attached to an open WMI device or driver (ANSI).
+ * The WmiMofEnumerateResourcesA routine enumerates registered MOF resource metadata, not one caller-supplied
+ * module. MofResourceHandle must be NULL on the inspected implementation; non-NULL rejects with
+ * ERROR_INVALID_PARAMETER (87) before enumeration. Successful output is a WMI-owned allocation released with
+ * WmiFreeBuffer.
  *
- * \param MofResourceHandle A handle to the MOF resource provider.
- * \param MofResourceCount Receives the count of MOF resource structures returned.
- * \param MofResourceInfo Receives a pointer to an array of MOFRESOURCEINFOA structures.
+ * \param MofResourceHandle Optional resource handle; must be NULL on the inspected implementation.
+ * \param MofResourceCount Receives the number of resources.
+ * \param MofResourceInfo Receives WMI-owned resource information to release with WmiFreeBuffer.
  * \return A Win32 error code. ERROR_SUCCESS on success.
  */
 NTSYSAPI
 ULONG
 NTAPI
 WmiMofEnumerateResourcesA(
-    _In_ HANDLE MofResourceHandle,
+    _In_opt_ HANDLE MofResourceHandle,
     _Out_ PULONG MofResourceCount,
     _Outptr_result_buffer_(*MofResourceCount) PMOFRESOURCEINFOA *MofResourceInfo
     );
@@ -8128,13 +8201,16 @@ WmiFileHandleToInstanceNameW(
     );
 
 /**
- * The WmiDevInstToInstanceNameA routine translates a device instance identifier to a WMI instance name (ANSI).
+ * The WmiDevInstToInstanceNameA routine builds an ANSI instance name by appending underscore and the
+ * signed-decimal InstanceIndex to DevInst. Normal return is the required character count INCLUDING NUL, not
+ * ERROR_SUCCESS. NULL or short output leaves storage unwritten while returning that count. Shutdown returns
+ * 1067 and sets last error.
  *
- * \param InstanceName Optional buffer receiving the translated instance name.
- * \param InstanceNameLength The size of InstanceName in characters.
- * \param DevInst The device instance identifier string.
- * \param InstanceIndex The instance index within the device.
- * \return A Win32 error code. ERROR_SUCCESS on success.
+ * \param InstanceName Optional buffer that receives the instance name.
+ * \param InstanceNameLength Capacity of InstanceName in characters.
+ * \param DevInst Device instance name to extend.
+ * \param InstanceIndex Index appended to the device instance name.
+ * \return The required character count including NUL, or a shutdown error code.
  */
 NTSYSAPI
 ULONG
@@ -8147,13 +8223,15 @@ WmiDevInstToInstanceNameA(
     );
 
 /**
- * The WmiDevInstToInstanceNameW routine translates a device instance identifier to a WMI instance name (Unicode).
+ * The WmiDevInstToInstanceNameW routine builds a UTF-16 instance name by appending underscore and the
+ * signed-decimal InstanceIndex to DevInst. Normal return is required WCHAR count INCLUDING NUL, not a Win32
+ * success code. NULL or short output does not copy. Shutdown returns 1067 and sets last error.
  *
- * \param InstanceName Optional buffer receiving the translated instance name.
- * \param InstanceNameLength The size of InstanceName in characters.
- * \param DevInst The device instance identifier string.
- * \param InstanceIndex The instance index within the device.
- * \return A Win32 error code. ERROR_SUCCESS on success.
+ * \param InstanceName Optional buffer that receives the instance name.
+ * \param InstanceNameLength Capacity of InstanceName in characters.
+ * \param DevInst Device instance name to extend.
+ * \param InstanceIndex Index appended to the device instance name.
+ * \return The required WCHAR count including NUL, or a shutdown error code.
  */
 NTSYSAPI
 ULONG
@@ -8251,15 +8329,17 @@ WmiReceiveNotificationsA(
     GetSystemTimeAsFileTime((PFILETIME)&((PWNODE_HEADER)(WnodeHeader))->TimeStamp)
 
 /**
- * The WmiFreeBuffer routine frees a buffer allocated by WMI routines.
+ * The WmiFreeBuffer routine releases WMI-owned allocated result storage by value from the process heap. NULL
+ * is ignored outside shutdown; shutdown skips release. No defined status result is exposed by this void API.
+ * Do not use it for caller-owned stack storage.
  *
- * \param Buffer A pointer to the buffer to free.
+ * \param Buffer Optional WMI-owned buffer to release.
  */
 NTSYSAPI
 VOID
 NTAPI
 WmiFreeBuffer(
-    _In_ PVOID Buffer
+    _In_opt_ PVOID Buffer
     );
 
 #endif // _NTWMI_H

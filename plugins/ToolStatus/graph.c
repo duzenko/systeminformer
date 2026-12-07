@@ -259,6 +259,7 @@ BOOLEAN ToolbarAddGraph(
             if (!IsWindowVisible(Graph->GraphHandle))
             {
                 ShowWindow(Graph->GraphHandle, SW_SHOW);
+                PhUpdateWindow(Graph->GraphHandle);
             }
         }
     }
@@ -773,11 +774,10 @@ BOOLEAN CpuHistoryGraphMessageCallback(
             PPH_GRAPH_DRAW_INFO drawInfo = getDrawInfo->DrawInfo;
 
             if (graph->GraphDpi == 0)
-            {
                 graph->GraphDpi = SystemInformer_GetWindowDpi();
-                graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_CPU_KERNEL);
-                graph->GraphColor2 = PhGetIntegerSetting(SETTING_COLOR_CPU_USER);
-            }
+
+            graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_CPU_KERNEL);
+            graph->GraphColor2 = PhGetIntegerSetting(SETTING_COLOR_CPU_USER);
 
             drawInfo->Flags = PH_GRAPH_USE_GRID_X | PH_GRAPH_USE_LINE_2;
             PhSiSetColorsGraphDrawInfo(drawInfo, graph->GraphColor1, graph->GraphColor2, graph->GraphDpi);
@@ -881,10 +881,9 @@ BOOLEAN PhysicalHistoryGraphMessageCallback(
             PPH_GRAPH_DRAW_INFO drawInfo = getDrawInfo->DrawInfo;
 
             if (graph->GraphDpi == 0)
-            {
                 graph->GraphDpi = SystemInformer_GetWindowDpi();
-                graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_PHYSICAL);
-            }
+
+            graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_PHYSICAL);
 
             drawInfo->Flags = PH_GRAPH_USE_GRID_X;
             PhSiSetColorsGraphDrawInfo(drawInfo, graph->GraphColor1, 0, graph->GraphDpi);
@@ -988,10 +987,9 @@ BOOLEAN CommitHistoryGraphMessageCallback(
             PPH_GRAPH_DRAW_INFO drawInfo = getDrawInfo->DrawInfo;
 
             if (graph->GraphDpi == 0)
-            {
                 graph->GraphDpi = SystemInformer_GetWindowDpi();
-                graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_PRIVATE);
-            }
+
+            graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_PRIVATE);
 
             drawInfo->Flags = PH_GRAPH_USE_GRID_X;
             PhSiSetColorsGraphDrawInfo(drawInfo, graph->GraphColor1, 0, graph->GraphDpi);
@@ -1095,11 +1093,10 @@ BOOLEAN IoHistoryGraphMessageCallback(
             PPH_GRAPH_DRAW_INFO drawInfo = getDrawInfo->DrawInfo;
 
             if (graph->GraphDpi == 0)
-            {
                 graph->GraphDpi = SystemInformer_GetWindowDpi();
-                graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_IO_READ_OTHER);
-                graph->GraphColor2 = PhGetIntegerSetting(SETTING_COLOR_IO_WRITE);
-            }
+
+            graph->GraphColor1 = PhGetIntegerSetting(SETTING_COLOR_IO_READ_OTHER);
+            graph->GraphColor2 = PhGetIntegerSetting(SETTING_COLOR_IO_WRITE);
 
             drawInfo->Flags = PH_GRAPH_USE_GRID_X | PH_GRAPH_USE_LINE_2;
             PhSiSetColorsGraphDrawInfo(drawInfo, graph->GraphColor1, graph->GraphColor2, graph->GraphDpi);
@@ -1113,16 +1110,42 @@ BOOLEAN IoHistoryGraphMessageCallback(
             {
                 FLOAT max = 1024 * 1024; // minimum scaling of 1 MB.
 
-                for (ULONG i = 0; i < drawInfo->LineDataCount; i++)
+                if (EnableAvxSupport && drawInfo->LineDataCount > 128)
                 {
-                    graph->GraphState.Data1[i] =
-                        (FLOAT)PhGetItemCircularBuffer_ULONG64(SystemStatistics.IoReadHistory, i) +
-                        (FLOAT)PhGetItemCircularBuffer_ULONG64(SystemStatistics.IoOtherHistory, i);
-                    graph->GraphState.Data2[i] =
-                        (FLOAT)PhGetItemCircularBuffer_ULONG64(SystemStatistics.IoWriteHistory, i);
+                    PFLOAT scratch = PhAllocateStack(drawInfo->LineDataCount * sizeof(FLOAT));
+                    FLOAT dataMax;
 
-                    if (max < graph->GraphState.Data1[i] + graph->GraphState.Data2[i])
-                        max = graph->GraphState.Data1[i] + graph->GraphState.Data2[i];
+                    if (!scratch)
+                        goto Exit;
+
+                    PhCopyConvertCircularBufferULONG64(SystemStatistics.IoReadHistory, graph->GraphState.Data1, drawInfo->LineDataCount);
+                    PhCopyConvertCircularBufferULONG64(SystemStatistics.IoWriteHistory, graph->GraphState.Data2, drawInfo->LineDataCount);
+                    PhCopyConvertCircularBufferULONG64(SystemStatistics.IoOtherHistory, scratch, drawInfo->LineDataCount);
+                    PhAddMemorySingles(graph->GraphState.Data1, scratch, drawInfo->LineDataCount);
+                    PhFreeStack(scratch);
+
+                    dataMax = PhAddPlusMaxMemorySingles(graph->GraphState.Data1, graph->GraphState.Data2, drawInfo->LineDataCount);
+
+                    if (max < dataMax)
+                        max = dataMax;
+                }
+                else
+                {
+                Exit:
+                    for (ULONG i = 0; i < drawInfo->LineDataCount; i++)
+                    {
+                        FLOAT readOther = 
+                            (FLOAT)PhGetItemCircularBuffer_ULONG64(SystemStatistics.IoReadHistory, i) +
+                            (FLOAT)PhGetItemCircularBuffer_ULONG64(SystemStatistics.IoOtherHistory, i);
+                        FLOAT write = 
+                            (FLOAT)PhGetItemCircularBuffer_ULONG64(SystemStatistics.IoWriteHistory, i);
+
+                        graph->GraphState.Data1[i] = readOther;
+                        graph->GraphState.Data2[i] = write;
+
+                        if (max < readOther + write)
+                            max = readOther + write;
+                    }
                 }
 
                 PhDivideSinglesBySingle(graph->GraphState.Data1, max, drawInfo->LineDataCount);

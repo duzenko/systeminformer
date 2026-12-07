@@ -555,14 +555,18 @@ DOUBLE PhReadTimeStampFrequency(
     ULONG64 yieldCount = 0;
     ULONG64 startTsc;
     ULONG64 endTsc;
+    ULONG64 calibrationIntervalTicks;
 
     // Get QPC frequency for time conversion.
 
-    PhQueryPerformanceFrequency(&performanceFrequency);
+    if (!PhQueryPerformanceFrequency(&performanceFrequency) || performanceFrequency.QuadPart <= 0)
+        return 0.0;
 
-    // Calculate wait interval in QPC ticks (100ms measurement window)
+    // Calculate the 100ms wait interval in QPC ticks, rounded to the nearest tick.
 
-    const LONGLONG calibrationIntervalTicks = PhMultiplyDivide((ULONG)performanceFrequency.QuadPart, 100, 1000);
+    if (!PhMultiplyDivide128((ULONG64)performanceFrequency.QuadPart, 100, 1000, 500, &calibrationIntervalTicks) ||
+        calibrationIntervalTicks == 0)
+        return 0.0;
 
     // Warm up CPU caches and branch predictors.
 
@@ -595,7 +599,7 @@ DOUBLE PhReadTimeStampFrequency(
         yieldCount++;
 
         PhQueryPerformanceCounter(&endTime);
-    } while ((endTime.QuadPart - startTime.QuadPart) < calibrationIntervalTicks);
+    } while ((endTime.QuadPart - startTime.QuadPart) < (LONGLONG)calibrationIntervalTicks);
 
     // Capture end TSC with speculation barriers.
 
@@ -829,6 +833,68 @@ VOID PhQueryUnbiasedInterruptTime(
 
     UnbiasedInterruptTime->QuadPart = interruptTime.QuadPart - (LONG64)interruptTimeBias;
 #endif
+}
+
+/**
+ * Reads the tick count used for deadlines governing a wait.
+ *
+ * \return The elapsed time, in 100-nanosecond units, in the same time
+ * domain as the wait that it bounds. Scale millisecond bounds into this
+ * domain with UInt32x32To64(Milliseconds, PH_TIMEOUT_MS).
+ *
+ * \remarks There are three distinct time domains, and they are not
+ * interchangeable:
+ *
+ * - Biased time (PhQueryInterruptTime): boot-relative time that includes
+ * time spent suspended.
+ * - Unbiased time (QueryUnbiasedInterruptTime): time that the system
+ * has spent in the working state.
+ * - Wall-clock uptime (PhGetSystemUptime).
+ *
+ * This returns the native 100-nanosecond tick domain rather than
+ * milliseconds. The underlying counters already report ticks, so a
+ * millisecond-returning wrapper would have to divide by PH_TICKS_PER_MS on
+ * every read, discarding the sub-millisecond remainder and leaving each
+ * converted read up to one millisecond away from the true value. Returning
+ * ticks avoids that conversion altogether: callers compare at the full
+ * resolution the counter provides, and rounding occurs only where
+ * milliseconds are actually required, in the argument handed to a wait
+ * routine.
+ *
+ * Windows 7 and earlier (Biased Domain): Wait APIs (like NtWaitForSingleObject with relative timeouts)
+ * evaluate deadlines against the standard interrupt time, which continues to tick while the system is suspended or sleeping.
+ * Thus, PhQueryInterruptTime() (which tracks the biased domain) provides the correct baseline to prevent premature expiration upon resume.
+ *
+ * Windows 8 and later (Unbiased Domain): To support Connected Standby (Modern Standby), the kernel was updated and relative wait evaluations
+ * are paused during sleep states. Wait timeouts now operate strictly in the unbiased domain. If a thread waits for 10 seconds and the machine
+ * sleeps for 8, the thread still has 2 seconds remaining upon wake.
+ * Thus, PhQueryUnbiasedInterruptTime() (which tracks the unbiased domain) provides the correct baseline to prevent premature expiration upon resume.
+ *
+ * Exported (rather than inline) so that plugins, which cannot read WindowsVersion, share the same wait domain.
+ *
+ * Define PHNT_TICKWAIT to use NtGetTickCount64() on Windows 7 and earlier. It tracks the same biased
+ * domain but only advances once per clock tick (~15.6 ms by default).
+ */
+ULONG64 PhQueryWaitTime(
+    VOID
+    )
+{
+    LARGE_INTEGER interruptTime;
+
+    if (WindowsVersion < WINDOWS_8)
+    {
+#if defined(PHNT_TICKWAIT)
+        return NtGetTickCount64() * PH_TICKS_PER_MS;
+#else
+        PhQueryInterruptTime(&interruptTime);
+#endif
+    }
+    else
+    {
+        PhQueryUnbiasedInterruptTime(&interruptTime);
+    }
+
+    return (ULONG64)interruptTime.QuadPart;
 }
 
 #if (defined(_M_X64) && !defined(_M_ARM64EC)) || defined(_M_ARM64)
@@ -1442,7 +1508,7 @@ PVOID PhAllocate(
     )
 {
     assert(Size > 0 && Size < PH_LARGE_BUFFER_SIZE);
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     return malloc(Size);
 #else
     return RtlAllocateHeap(PhHeapHandle, HEAP_GENERATE_EXCEPTIONS, Size);
@@ -1462,7 +1528,7 @@ PVOID PhAllocateSafe(
     )
 {
     assert(Size > 0 && Size < PH_LARGE_BUFFER_SIZE);
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     return malloc(Size);
 #else
     return RtlAllocateHeap(PhHeapHandle, 0, Size);
@@ -1484,7 +1550,7 @@ PVOID PhAllocateExSafe(
     )
 {
     assert(Size > 0 && Size < PH_LARGE_BUFFER_SIZE);
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     return FlagOn(Flags, HEAP_ZERO_MEMORY) ? calloc(1, Size) : malloc(Size);
 #else
     return RtlAllocateHeap(PhHeapHandle, Flags, Size);
@@ -1525,7 +1591,7 @@ VOID PhFree(
     _In_opt_ _Frees_ptr_opt_ _Post_invalid_ PVOID Memory
     )
 {
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     free(Memory);
 #else
     RtlFreeHeap(PhHeapHandle, 0, Memory);
@@ -1548,7 +1614,7 @@ PVOID PhReAllocate(
     )
 {
     assert(Size > 0);
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     return realloc(Memory, Size);
 #else
     if (Size == 0)
@@ -1581,7 +1647,7 @@ PVOID PhReAllocateSafe(
     )
 {
     assert(Size > 0 && Size < PH_LARGE_BUFFER_SIZE);
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     return realloc(Memory, Size);
 #else
     if (Size == 0)
@@ -1617,7 +1683,7 @@ PVOID PhReAllocateExSafe(
     )
 {
     assert(Size > 0 && Size < PH_LARGE_BUFFER_SIZE);
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     if (FlagOn(Flags, HEAP_ZERO_MEMORY))
     {
         SIZE_T oldSize;
@@ -1659,7 +1725,7 @@ SIZE_T PhSizeHeap(
     _In_ PVOID Memory
     )
 {
-#if defined(PH_DEBUG_HEAP)
+#if defined(DEBUG)
     return _msize(Memory);
 #else
     return RtlSizeHeap(PhHeapHandle, 0, Memory);
@@ -2018,14 +2084,19 @@ VOID PhInitializeArray(
     _In_ SIZE_T InitialCapacity
     )
 {
+    SIZE_T size;
+
     // Initial capacity of 0 is not allowed.
     if (InitialCapacity == 0)
         InitialCapacity = 1;
 
+    if (!NT_SUCCESS(RtlSIZETMult(InitialCapacity, ItemSize, &size)))
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
     Array->Count = 0;
     Array->AllocatedCount = InitialCapacity;
     Array->ItemSize = ItemSize;
-    Array->Items = PhAllocate(Array->AllocatedCount * ItemSize);
+    Array->Items = PhAllocate(size);
 }
 
 /**
@@ -2052,11 +2123,16 @@ VOID PhResizeArray(
     _In_ SIZE_T NewCapacity
     )
 {
+    SIZE_T size;
+
     if (Array->Count > NewCapacity)
         PhRaiseStatus(STATUS_INVALID_PARAMETER_2);
 
+    if (!NT_SUCCESS(RtlSIZETMult(NewCapacity, Array->ItemSize, &size)))
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
     Array->AllocatedCount = NewCapacity;
-    Array->Items = PhReAllocate(Array->Items, Array->AllocatedCount * Array->ItemSize);
+    Array->Items = PhReAllocate(Array->Items, size);
 }
 
 /**
@@ -2094,8 +2170,13 @@ VOID PhAddItemsArray(
     _In_ SIZE_T Count
     )
 {
+    SIZE_T requiredCount;
+
+    if (!NT_SUCCESS(RtlSizeTAdd(Array->Count, Count, &requiredCount)))
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
     // See if we need to resize the list.
-    if (Array->AllocatedCount < Array->Count + Count)
+    if (Array->AllocatedCount < requiredCount)
     {
         Array->AllocatedCount *= 2;
 
@@ -2171,6 +2252,7 @@ PPH_LIST PhCreateList(
     )
 {
     PPH_LIST list;
+    SIZE_T size;
 
     list = PhCreateObject(sizeof(PH_LIST), PhListType);
 
@@ -2178,9 +2260,12 @@ PPH_LIST PhCreateList(
     if (InitialCapacity == 0)
         InitialCapacity = 1;
 
+    if (!NT_SUCCESS(RtlSIZETMult(InitialCapacity, sizeof(PVOID), &size)))
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
     list->Count = 0;
     list->AllocatedCount = InitialCapacity;
-    list->Items = PhAllocate(list->AllocatedCount * sizeof(PVOID));
+    list->Items = PhAllocate(size);
 
     return list;
 }
@@ -2412,6 +2497,7 @@ PPH_POINTER_LIST PhCreatePointerList(
     )
 {
     PPH_POINTER_LIST pointerList;
+    SIZE_T size;
 
     pointerList = PhCreateObject(sizeof(PH_POINTER_LIST), PhPointerListType);
 
@@ -2419,11 +2505,14 @@ PPH_POINTER_LIST PhCreatePointerList(
     if (InitialCapacity == 0)
         InitialCapacity = 1;
 
+    if (!NT_SUCCESS(RtlSIZETMult(InitialCapacity, sizeof(PVOID), &size)))
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
     pointerList->Count = 0;
     pointerList->AllocatedCount = InitialCapacity;
     pointerList->FreeEntry = ULONG_MAX;
     pointerList->NextEntry = 0;
-    pointerList->Items = PhAllocate(pointerList->AllocatedCount * sizeof(PVOID));
+    pointerList->Items = PhAllocate(size);
 
     return pointerList;
 }
@@ -2694,6 +2783,8 @@ PPH_HASHTABLE PhCreateHashtable(
     )
 {
     PPH_HASHTABLE hashtable;
+    SIZE_T bucketsSize;
+    SIZE_T entriesSize;
 
     hashtable = PhCreateObject(sizeof(PH_HASHTABLE), PhHashtableType);
 
@@ -2707,13 +2798,21 @@ PPH_HASHTABLE PhCreateHashtable(
 
     // Allocate the buckets.
     hashtable->AllocatedBuckets = PhpGetNumberOfBuckets(InitialCapacity);
-    hashtable->Buckets = PhAllocate(sizeof(ULONG) * hashtable->AllocatedBuckets);
+
+    if (hashtable->AllocatedBuckets < InitialCapacity ||
+        !NT_SUCCESS(RtlSIZETMult(sizeof(ULONG), hashtable->AllocatedBuckets, &bucketsSize)) ||
+        !NT_SUCCESS(RtlSIZETMult(PH_HASHTABLE_ENTRY_SIZE(EntrySize), hashtable->AllocatedBuckets, &entriesSize)))
+    {
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+    }
+
+    hashtable->Buckets = PhAllocate(bucketsSize);
     // Set all bucket values to -1.
-    memset(hashtable->Buckets, 0xff, sizeof(ULONG) * hashtable->AllocatedBuckets);
+    memset(hashtable->Buckets, 0xff, bucketsSize);
 
     // Allocate the entries.
     hashtable->AllocatedEntries = hashtable->AllocatedBuckets;
-    hashtable->Entries = PhAllocate(PH_HASHTABLE_ENTRY_SIZE(EntrySize) * hashtable->AllocatedEntries);
+    hashtable->Entries = PhAllocate(entriesSize);
 
     hashtable->Count = 0;
     hashtable->FreeEntry = ULONG_MAX;
@@ -2740,20 +2839,30 @@ VOID PhpResizeHashtable(
     )
 {
     PPH_HASHTABLE_ENTRY entry;
+    SIZE_T bucketsSize;
+    SIZE_T entriesSize;
     ULONG i;
 
     // Re-allocate the buckets. Note that we don't need to keep the contents.
     Hashtable->AllocatedBuckets = PhpGetNumberOfBuckets(NewCapacity);
+
+    if (Hashtable->AllocatedBuckets < NewCapacity ||
+        !NT_SUCCESS(RtlSIZETMult(sizeof(ULONG), Hashtable->AllocatedBuckets, &bucketsSize)) ||
+        !NT_SUCCESS(RtlSIZETMult(PH_HASHTABLE_ENTRY_SIZE(Hashtable->EntrySize), Hashtable->AllocatedBuckets, &entriesSize)))
+    {
+        PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+    }
+
     PhFree(Hashtable->Buckets);
-    Hashtable->Buckets = PhAllocate(sizeof(ULONG) * Hashtable->AllocatedBuckets);
+    Hashtable->Buckets = PhAllocate(bucketsSize);
     // Set all bucket values to -1.
-    memset(Hashtable->Buckets, 0xff, sizeof(ULONG) * Hashtable->AllocatedBuckets);
+    memset(Hashtable->Buckets, 0xff, bucketsSize);
 
     // Re-allocate the entries.
     Hashtable->AllocatedEntries = Hashtable->AllocatedBuckets;
     Hashtable->Entries = PhReAllocate(
         Hashtable->Entries,
-        PH_HASHTABLE_ENTRY_SIZE(Hashtable->EntrySize) * Hashtable->AllocatedEntries
+        entriesSize
         );
 
     // Re-distribute the entries among the buckets.
@@ -2763,6 +2872,14 @@ VOID PhpResizeHashtable(
 
     for (i = 0; i < Hashtable->NextEntry; i++)
     {
+        if (i + 4 < Hashtable->NextEntry)
+        {
+            PPH_HASHTABLE_ENTRY lookahead = PTR_ADD_OFFSET(entry, 4 * PH_HASHTABLE_ENTRY_SIZE(Hashtable->EntrySize));
+
+            if (lookahead->HashCode != ULONG_MAX)
+                PreFetchCacheLine(PF_TEMPORAL_LEVEL_1, &Hashtable->Buckets[PhpIndexFromHash(Hashtable, lookahead->HashCode)]);
+        }
+
         if (entry->HashCode != ULONG_MAX)
         {
             ULONG index = PhpIndexFromHash(Hashtable, entry->HashCode);
@@ -2798,6 +2915,9 @@ FORCEINLINE PVOID PhpAddEntryHashtable(
         {
             entry = PH_HASHTABLE_GET_ENTRY(Hashtable, i);
 
+            if (entry->Next != ULONG_MAX)
+                PreFetchCacheLine(PF_TEMPORAL_LEVEL_1, PH_HASHTABLE_GET_ENTRY(Hashtable, entry->Next));
+
             if (entry->HashCode == hashCode && Hashtable->EqualFunction(&entry->Body, Entry))
             {
                 if (Added)
@@ -2822,7 +2942,12 @@ FORCEINLINE PVOID PhpAddEntryHashtable(
         if (Hashtable->NextEntry == Hashtable->AllocatedEntries)
         {
             // Resize the hashtable.
-            PhpResizeHashtable(Hashtable, Hashtable->AllocatedBuckets * 2);
+            ULONG capacity;
+
+            if (!NT_SUCCESS(RtlULongMult(Hashtable->AllocatedBuckets, 2, &capacity)))
+                PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
+            PhpResizeHashtable(Hashtable, capacity);
             index = PhpIndexFromHash(Hashtable, hashCode);
         }
 
@@ -2971,6 +3096,9 @@ PVOID PhFindEntryHashtable(
     {
         entry = PH_HASHTABLE_GET_ENTRY(Hashtable, i);
 
+        if (entry->Next != ULONG_MAX)
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1, PH_HASHTABLE_GET_ENTRY(Hashtable, entry->Next));
+
         if (entry->HashCode == hashCode && Hashtable->EqualFunction(&entry->Body, Entry))
         {
             return &entry->Body;
@@ -3007,6 +3135,9 @@ BOOLEAN PhRemoveEntryHashtable(
     for (i = Hashtable->Buckets[index]; i != ULONG_MAX; i = entry->Next)
     {
         entry = PH_HASHTABLE_GET_ENTRY(Hashtable, i);
+
+        if (entry->Next != ULONG_MAX)
+            PreFetchCacheLine(PF_TEMPORAL_LEVEL_1, PH_HASHTABLE_GET_ENTRY(Hashtable, entry->Next));
 
         if (entry->HashCode == hashCode && Hashtable->EqualFunction(&entry->Body, Entry))
         {
@@ -3238,7 +3369,12 @@ PVOID PhAllocateFromFreeList(
     }
     else
     {
-        entry = PhAllocate(UFIELD_OFFSET(PH_FREE_LIST_ENTRY, Body) + FreeList->Size);
+        SIZE_T allocationSize;
+
+        if (!NT_SUCCESS(RtlSizeTAdd(UFIELD_OFFSET(PH_FREE_LIST_ENTRY, Body), FreeList->Size, &allocationSize)))
+            PhRaiseStatus(STATUS_INTEGER_OVERFLOW);
+
+        entry = PhAllocate(allocationSize);
     }
 
     return &entry->Body;
@@ -4516,6 +4652,69 @@ FLOAT PhAddPlusMaxMemorySingles(
 }
 
 /**
+ * Adds two float arrays element-wise, storing the result in the first array.
+ *
+ * \param A The destination array; each element receives A[i] + B[i].
+ * \param B The array to add to \a A.
+ * \param Count The number of elements.
+ */
+VOID PhAddMemorySingles(
+    _Inout_updates_(Count) PFLOAT A,
+    _In_reads_(Count) PFLOAT B,
+    _In_ SIZE_T Count
+    )
+{
+    if (Count == 0)
+        return;
+
+#ifndef _ARM64_
+    if (PhHasAVX && (IS_ALIGNED(A, 32) && IS_ALIGNED(B, 32)))
+    {
+        SIZE_T count = Count & ~0x7;
+
+        if (count != 0)
+        {
+            PFLOAT end = A + count;
+
+            while (A != end)
+            {
+                _mm256_store_ps(A, _mm256_add_ps(_mm256_load_ps(A), _mm256_load_ps(B)));
+
+                A += 8;
+                B += 8;
+            }
+
+            _mm256_zeroupper();
+            Count &= 0x7;
+        }
+    }
+#endif
+
+    if (PhHasIntrinsics && (IS_ALIGNED(A, 16) && IS_ALIGNED(B, 16)))
+    {
+        SIZE_T count = Count & ~0x3;
+
+        if (count != 0)
+        {
+            PFLOAT end = A + count;
+
+            while (A != end)
+            {
+                PhStoreFLOAT128(A, PhAddFLOAT128(PhLoadFLOAT128(A), PhLoadFLOAT128(B)));
+
+                A += 4;
+                B += 4;
+            }
+
+            Count &= 0x3;
+        }
+    }
+
+    while (Count--)
+        *A++ += *B++;
+}
+
+/**
  * Converts an array of integers to floats.
  *
  * \param From The source integers.
@@ -4646,18 +4845,18 @@ VOID PhConvertCopyMemoryUlong64(
         {
             PULONG64 end = From + count;
 
-            // Convert 16 x uint64 → 16 x float in single iteration
+            // Convert 16 x uint64 -> 16 x float in single iteration
             while (From != end)
             {
                 // Load 16 x uint64 (2 x 512-bit loads = 128 bytes)
                 __m512i v0 = _mm512_load_si512((__m512i const*)From);       // 8 x uint64
                 __m512i v1 = _mm512_load_si512((__m512i const*)(From + 8)); // 8 x uint64
 
-                // Direct uint64 → double conversion (AVX-512 DQ)
+                // Direct uint64 -> double conversion (AVX-512 DQ)
                 __m512d d0 = _mm512_cvtepu64_pd(v0);  // 8 x double
                 __m512d d1 = _mm512_cvtepu64_pd(v1);  // 8 x double
 
-                // Double → float conversion with rounding
+                // Double -> float conversion with rounding
                 __m256 f0 = _mm512_cvtpd_ps(d0);  // 8 x float
                 __m256 f1 = _mm512_cvtpd_ps(d1);  // 8 x float
 
@@ -4840,7 +5039,7 @@ VOID PhConvertCopyMemoryUlong64(
                 __m128d d0 = _mm_add_pd(d0_lo, _mm_mul_pd(d0_hi, scale));
                 __m128d d1 = _mm_add_pd(d1_lo, _mm_mul_pd(d1_hi, scale));
 
-                // Double → float
+                // Double -> float
                 __m128 f0 = _mm_cvtpd_ps(d0);  // 2 floats in low 64 bits
                 __m128 f1 = _mm_cvtpd_ps(d1);  // 2 floats in low 64 bits
 
@@ -4955,7 +5154,14 @@ VOID PhConvertCopyMemorySingles(
     }
 #endif
 
-    if (PhHasIntrinsics && IS_ALIGNED(From, 16) && IS_ALIGNED(To, 16))
+    if (
+#ifdef _ARM64_
+        PhHasIntrinsics &&
+#else
+        PhHasAVX512 &&
+#endif
+        IS_ALIGNED(From, 16) && IS_ALIGNED(To, 16)
+        )
     {
         SIZE_T count = Count & ~0x3;
 
@@ -4970,7 +5176,7 @@ VOID PhConvertCopyMemorySingles(
             while (From != end)
             {
                 a = PhLoadFLOAT128(From);
-                b = PhConvertFLOAT128ToUINT128(a);
+                b = PhConvertFLOAT128ToUINT128Truncate(a); // truncate like the scalar (ULONG) cast
                 PhStoreINT128(To, b);
 
                 From += 4;

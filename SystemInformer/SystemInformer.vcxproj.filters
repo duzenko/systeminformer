@@ -159,6 +159,12 @@
     <ClCompile Include="srvprv.c">
       <Filter>System Informer</Filter>
     </ClCompile>
+    <ClCompile Include="graphstyledlg.c">
+      <Filter>System Informer</Filter>
+    </ClCompile>
+    <ClCompile Include="graphstyles.c">
+      <Filter>System Informer</Filter>
+    </ClCompile>
     <ClCompile Include="sysinfo.c">
       <Filter>System Informer</Filter>
     </ClCompile>
@@ -431,6 +437,9 @@
     <ClInclude Include="include\procgrp.h">
       <Filter>Headers</Filter>
     </ClInclude>
+    <ClInclude Include="include\graphstyles.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
     <ClInclude Include="include\sysinfo.h">
       <Filter>Headers</Filter>
     </ClInclude>
@@ -450,6 +459,9 @@
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="include\netprv.h">
+      <Filter>Headers</Filter>
+    </ClInclude>
+    <ClInclude Include="include\netsup.h">
       <Filter>Headers</Filter>
     </ClInclude>
     <ClInclude Include="include\modprv.h">

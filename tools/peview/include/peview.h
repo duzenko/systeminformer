@@ -40,6 +40,7 @@
 #include "..\resource.h"
 
 EXTERN_C PPH_STRING PvFileName;
+EXTERN_C LARGE_INTEGER PvFileLastAccessTime;
 EXTERN_C PH_MAPPED_IMAGE PvMappedImage;
 EXTERN_C PIMAGE_COR20_HEADER PvImageCor20Header;
 EXTERN_C PPH_SYMBOL_PROVIDER PvSymbolProvider;
@@ -217,10 +218,6 @@ VOID PvSetTreeViewImageList(
 PPH_STRING PvHashBuffer(
     _In_reads_bytes_(Length) PVOID Buffer,
     _In_ ULONG Length
-    );
-
-NTSTATUS PvDisableFileTimestampUpdates(
-    _In_ HANDLE FileHandle
     );
 
 // settings
@@ -549,6 +546,8 @@ typedef struct _PDB_SYMBOL_CONTEXT
             ULONG Spare : 21;
         };
     };
+
+    PH_RUNDOWN_PROTECT WorkerRundown;
 } PDB_SYMBOL_CONTEXT, *PPDB_SYMBOL_CONTEXT;
 
 INT_PTR CALLBACK PvpSymbolsDlgProc(

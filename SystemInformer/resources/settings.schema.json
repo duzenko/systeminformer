@@ -2701,6 +2701,21 @@
       "type": "string",
       "description": "Setting: Stores the column configuration for the process services list."
     },
+    "ProcessTreeCollapseOnStart": {
+      "description": "Boolean-like flag stored as '0' or '1'.\n\nSetting: Collapses all process nodes when System Informer starts. Controlled by View > Processes > Collapse all on startup. Changes apply on the next launch and do not affect the current process tree.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "0",
+            "1"
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
     "ProcessTreeColumnSetConfig": {
       "type": "string",
       "description": "Setting: Stores the configuration for process tree column sets."
@@ -3071,6 +3086,10 @@
     "ServiceTreeListColumns": {
       "type": "string",
       "description": "Scale-prefixed setting string (often starts with '@<dpi>' and may include newlines).\n\nSetting: Stores the column configuration for the service tree list."
+    },
+    "ServiceTreeListGroupMode": {
+      "type": "integer",
+      "description": "Setting: Controls the grouping mode for the service tree list (0 = None, 1 = Type, 2 = Load order group, 3 = Svchost group, 4 = Start type)."
     },
     "ServiceTreeListSort": {
       "description": "Integer pair encoded as 'x,y' (decimal).\n\nSetting: Stores the sorting configuration for the service tree list.",
@@ -4978,21 +4997,6 @@
         }
       ]
     },
-    "KsiDynDataNoEmbedded": {
-      "description": "Boolean-like flag stored as '0' or '1'.\n\nSetting: Disables the use of embedded dynamic data for kernel structures.",
-      "anyOf": [
-        {
-          "type": "string",
-          "enum": [
-            "0",
-            "1"
-          ]
-        },
-        {
-          "type": "boolean"
-        }
-      ]
-    },
     "KsiClientProcessProtectionLevel": {
       "description": "Boolean-like flag stored as '0' or '1'.\n\nSetting: Sets the protection level required for client processes.",
       "anyOf": [
@@ -5069,6 +5073,35 @@
         },
         {
           "type": "boolean"
+        }
+      ]
+    },
+    "KsiEnableDynDataDownload": {
+      "description": "Boolean-like flag stored as '0' or '1'.\n\nSetting: Downloads the dynamic configuration when the local one does not support the kernel.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "0",
+            "1"
+          ]
+        },
+        {
+          "type": "boolean"
+        }
+      ]
+    },
+    "KsiDynDataDownloadTime": {
+      "description": "Unsigned integer encoded as hexadecimal (up to 32-bit).\n\nSetting: Time of the last dynamic configuration download attempt, in seconds since 1970.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f]{1,8}$"
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
         }
       ]
     },

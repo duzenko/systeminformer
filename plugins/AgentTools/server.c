@@ -155,7 +155,7 @@ NTSTATUS AtpCreatePipeSecurityDescriptor(
     labelAce->Header.AceFlags = 0;
     labelAce->Header.AceSize = (USHORT)labelAceLength;
     labelAce->Mask = SYSTEM_MANDATORY_LABEL_NO_WRITE_UP;
-    memcpy(&labelAce->SidStart, labelSid, PhLengthSid(labelSid));
+    RtlCopyMemory(&labelAce->SidStart, labelSid, PhLengthSid(labelSid));
 
     if (!NT_SUCCESS(status = PhCreateAcl(sacl, saclLength, ACL_REVISION)))
         goto CleanupExit;
@@ -583,6 +583,38 @@ VOID AtpResolveLauncher(
     NtClose(processHandle);
 }
 
+// Under Administrator protection an elevated System Informer runs as a system-managed account; the
+// limited token linked to its full token belongs to the user it was elevated for.
+BOOLEAN AtpIsLinkedUser(
+    _In_ PSID Sid
+    )
+{
+    BOOLEAN result = FALSE;
+    TOKEN_ELEVATION_TYPE elevationType;
+    TOKEN_LINKED_TOKEN linkedToken;
+    PH_TOKEN_USER linkedUser;
+
+    if (!NT_SUCCESS(NtQueryInformationToken(NtCurrentProcessToken(), TokenElevationType, &elevationType, sizeof(elevationType), &(ULONG){ 0 })) ||
+        elevationType != TokenElevationTypeFull)
+    {
+        return FALSE;
+    }
+
+    if (!NT_SUCCESS(NtQueryInformationToken(NtCurrentProcessToken(), TokenLinkedToken, &linkedToken, sizeof(linkedToken), &(ULONG){ 0 })))
+        return FALSE;
+
+    if (NT_SUCCESS(NtQueryInformationToken(linkedToken.LinkedToken, TokenElevationType, &elevationType, sizeof(elevationType), &(ULONG){ 0 })) &&
+        elevationType == TokenElevationTypeLimited &&
+        NT_SUCCESS(PhGetTokenUser(linkedToken.LinkedToken, &linkedUser)))
+    {
+        result = PhEqualSid(Sid, linkedUser.User.Sid);
+    }
+
+    NtClose(linkedToken.LinkedToken);
+
+    return result;
+}
+
 SIMCP_HELLO_STATUS AtpAuthenticateClient(
     _In_ PAT_CONNECTION Connection,
     _In_ PSIMCP_HELLO Hello
@@ -625,7 +657,7 @@ SIMCP_HELLO_STATUS AtpAuthenticateClient(
         goto CleanupExit;
     }
 
-    if (!PhEqualSid(clientUser.User.Sid, ownUser.User.Sid))
+    if (!PhEqualSid(clientUser.User.Sid, ownUser.User.Sid) && !AtpIsLinkedUser(clientUser.User.Sid))
     {
         result = SimcpHelloRejectedUser;
         goto CleanupExit;
@@ -741,7 +773,7 @@ BOOLEAN AtpHandshake(
         return FALSE;
     }
 
-    memcpy(&hello, payload, sizeof(SIMCP_HELLO));
+    RtlCopyMemory(&hello, payload, sizeof(SIMCP_HELLO));
     PhFree(payload);
 
     helloStatus = AtpAuthenticateClient(Connection, &hello);
@@ -777,7 +809,7 @@ ULONG AtpExpireUnauthenticated(
     ULONG i;
 
     connections = AtServerSnapshotConnections();
-    now = NtGetTickCount64();
+    now = PhQueryWaitTime();
 
     for (i = 0; i < connections->Count; i++)
     {
@@ -786,7 +818,7 @@ ULONG AtpExpireUnauthenticated(
         if (ReadAcquire(&connection->Authenticated))
             continue;
 
-        if (now - connection->ConnectTick > AT_HANDSHAKE_TIMEOUT_MS)
+        if (now - connection->ConnectTick > UInt32x32To64(AT_HANDSHAKE_TIMEOUT_MS, PH_TIMEOUT_MS))
             AtConnectionClose(connection, SimcpCloseRejected, SimcpHelloRejectedInternal);
         else
             pending++;
@@ -897,7 +929,7 @@ PAT_CONNECTION AtpCreateConnection(
     PhInitializeEvent(&connection->StartedEvent);
     InitializeListHead(&connection->DeferredRequests);
     PhQuerySystemTime(&connection->ConnectTime);
-    connection->ConnectTick = NtGetTickCount64();
+    connection->ConnectTick = PhQueryWaitTime();
 
     return connection;
 }

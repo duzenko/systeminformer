@@ -813,9 +813,9 @@ typedef union _PROCESS_CONSOLE_HOST_PROCESS_INFORMATION
     ULONG_PTR ConsoleHostProcessId;
     struct
     {
-        ULONG_PTR ProcessId : (sizeof(ULONG_PTR) * 8 - 2);
-        ULONG_PTR ConsoleApplication : 1;
         ULONG_PTR Reserved : 1;
+        ULONG_PTR ConsoleApplication : 1;
+        ULONG_PTR ProcessId : (sizeof(ULONG_PTR) * 8 - 2); // ProcessId >> 2 (use PS_CONSOLE_HOST_PROCESS_MASK for the full value)
     };
 } PROCESS_CONSOLE_HOST_PROCESS_INFORMATION, *PPROCESS_CONSOLE_HOST_PROCESS_INFORMATION;
 
@@ -2644,7 +2644,7 @@ NtWow64QueryInformationProcess64(
  * \param ProcessInformationLength The size of the buffer pointed to by the ProcessInformation parameter.
  * \return NTSTATUS Successful or errant status.
  * \remarks The class determines the input contract and effects. ProcessPriorityBoost takes exactly 4 bytes :
- * nonzero disables dynamic priority boosting, rather than enabling it. Other selectors have separate
+ * nonzero disables dynamic priority boosting, rather than enabling it. Other Infoclass have separate
  * security, mitigation, accounting, and lifecycle requirements.
  */
 _Kernel_entry_
@@ -2707,7 +2707,8 @@ NtGetNextProcess(
  * \param Flags Flags that modify the behavior of the function. Unused and should be zero.
  * \param NewThreadHandle A pointer to a variable that receives the handle to the next thread.
  * \return NTSTATUS Successful or errant status.
- * \remarks Enumerates threads belonging to ProcessHandle, which requires PROCESS_QUERY_INFORMATION (0x400). A non-NULL ThreadHandle is a cursor and must belong to that process. Flags must be 0. Each
+ * \remarks Enumerates threads belonging to ProcessHandle, which requires PROCESS_QUERY_INFORMATION (0x400).
+ * A non-NULL ThreadHandle is a cursor and must belong to that process. Flags must be 0. Each
  * successful output is a separately owned handle with DesiredAccess; closing it is independent of closing the
  * cursor and process handles.
  */
@@ -2773,7 +2774,7 @@ NtCreateProcessStateChange(
  * \param Reserved Reserved for future use.
  * \return NTSTATUS Successful or errant status.
  * \remarks The state-change object and ProcessHandle must refer to the same process. State-change access is 0x1;
- * suspend/resume transitions require PROCESS_SUSPEND_RESUME (0x800). The selectors are 0 (suspend) and 1 (resume),
+ * suspend/resume transitions require PROCESS_SUSPEND_RESUME (0x800). The Infoclass are 0 (suspend) and 1 (resume),
  * ExtendedInformation must be NULL, its length 0, and Reserved 0. Resume without an outstanding freeze owned 
  * by this state object returns STATUS_INVALID_PARAMETER.
  */
@@ -3101,7 +3102,7 @@ NtQueryInformationThread(
  * \return NTSTATUS Successful or errant status.
  * \remarks Each selector has independent size/access and effect. ThreadPriorityBoost uses exactly 4 bytes, with nonzero
  * disabling dynamic boosts. ThreadNameInformation captures a counted Unicode name; it is not a pointer to a
- * raw NUL-terminated string. Security, context, TLS and lifecycle selectors must not be inferred from the
+ * raw NUL-terminated string. Security, context, TLS and lifecycle Infoclass must not be inferred from the
  * name/boost cases.
  */
 _Kernel_entry_
@@ -3588,6 +3589,7 @@ NtQueueApcThreadEx2(
 #define ProcThreadAttributeTrustedApp 29
 #define ProcThreadAttributeSveVectorLength 30
 #define ProcThreadAttributeSmeVectorLength 31                   // since 25H2
+#define ProcThreadAttributeIsolationConfiguration 36            // in SECURITY_ISOLATION_CONFIGURATION // since 24H2
 
 #ifndef PROC_THREAD_ATTRIBUTE_EXTENDED_FLAGS
 #define PROC_THREAD_ATTRIBUTE_EXTENDED_FLAGS \
@@ -3624,6 +3626,10 @@ NtQueueApcThreadEx2(
 #ifndef PROC_THREAD_ATTRIBUTE_TRUSTED_APP
 #define PROC_THREAD_ATTRIBUTE_TRUSTED_APP \
     ProcThreadAttributeValue(ProcThreadAttributeTrustedApp, FALSE, TRUE, FALSE)
+#endif
+#ifndef PROC_THREAD_ATTRIBUTE_ISOLATION_CONFIGURATION
+#define PROC_THREAD_ATTRIBUTE_ISOLATION_CONFIGURATION \
+    ProcThreadAttributeValue(ProcThreadAttributeIsolationConfiguration, FALSE, TRUE, FALSE)
 #endif
 
 // private
@@ -3963,7 +3969,7 @@ typedef union _PS_PROCESS_CREATION_SVE_VECTOR_LENGTH
 
 // private
 /**
- * Indices into the process mitigation option map, not PROCESS_MITIGATION_POLICY selectors.
+ * Indices into the process mitigation option map, not PROCESS_MITIGATION_POLICY Infoclass.
  * Values 34-39 retain their kernel-defined indices. Preserving
  * the retired XFG slot prevents CET, redirection, core-sharing and FSCTL options
  * from addressing the wrong policy bits.
@@ -4593,7 +4599,8 @@ NtTerminateJobObject(
  * \param ProcessHandle A handle to the process to be checked.
  * \param JobHandle An optional handle to the job object. If this parameter is NULL, the function checks if the process is associated with any job object.
  * \return NTSTATUS Successful or errant status.
- * \remarks This function can be used to determine if a process is running within a job object, which can be useful for managing process resources and constraints.
+ * \remarks This function can be used to determine if a process is running within a job object, which can be useful for
+ * managing process resources and constraints.
  * \remarks Returns STATUS_PROCESS_IN_JOB (0x124) or STATUS_PROCESS_NOT_IN_JOB (0x123), both successful NTSTATUS values.
  * NT_SUCCESS alone cannot distinguish membership. A non-NULL job handle requires JOB_OBJECT_QUERY (0x4); NULL
  * asks about association with any job. Explicit job membership also accounts for the parent-job
@@ -4617,7 +4624,8 @@ NtIsProcessInJob(
  * \param JobObjectInformationLength The size of the buffer pointed to by the JobObjectInformation parameter.
  * \param ReturnLength An optional pointer to a variable that receives the size of the data returned.
  * \return NTSTATUS Successful or errant status.
- * \remarks This function can be used to query various types of information about a job object, such as accounting information, limit information, and process ID list.
+ * \remarks This function can be used to query various types of information about a job object, such as accounting
+ * information, limit information, and process ID list.
  * \remarks The information class controls size, alignment and native/WoW64 conversion.
  * JobObjectBasicAccountingInformation is a 48-byte record; JobObjectExtendedLimitInformation contains
  * pointer-sized members and therefore differs by architecture. NULL JobHandle has current-job semantics for
@@ -4644,7 +4652,8 @@ NtQueryInformationJobObject(
  * \param JobObjectInformation A pointer to a buffer that contains the job object information.
  * \param JobObjectInformationLength The size of the buffer pointed to by the JobObjectInformation parameter.
  * \return NTSTATUS Successful or errant status.
- * \remarks This function can be used to set various types of information for a job object, such as limit information, UI restrictions, and security limit information.
+ * \remarks This function can be used to set various types of information for a job object, such as limit information,
+ * UI restrictions, and security limit information.
  * \remarks Changes limits or associations on the selected job, not on an arbitrary single process. Ordinary limit
  * updates require JOB_OBJECT_SET_ATTRIBUTES (0x2); class-specific rights and constraints can add requirements.
  * JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE makes closing the last job handle terminate associated processes, so
@@ -4729,7 +4738,7 @@ typedef enum _MEMORY_RESERVE_TYPE
  * \param[in, optional] ObjectAttributes Optional name and object attributes. NULL
  * creates an unnamed reserve; it is a supported input on native x64 and WoW64.
  * \param[in] Type MemoryReserveUserApc (0) or MemoryReserveIoCompletion (1).
- * Other selectors return STATUS_INVALID_PARAMETER.
+ * Other Infoclass return STATUS_INVALID_PARAMETER.
  * \return NTSTATUS describing allocation, not an APC or completion's eventual status.
  * \remarks A completion reserve can be in use for only one outstanding packet.
  * Removing that packet releases the in-use state for reuse. It is not a raw buffer
@@ -4874,13 +4883,15 @@ PssNtFreeRemoteSnapshot(
 
 // rev
 /**
- * The PssNtQuerySnapshot routine queries information from the specified snapshot.
+ * The PssNtQuerySnapshot routine retrieves information from a native snapshot after PssNtValidateDescriptor.
+ * The inspected client requires an exact class-specific BufferLength and returns STATUS_INFO_LENGTH_MISMATCH
+ * for a different size. Embedded handles and pointers are not newly allocated ownership transfers. NULL snapshot
+ * rejection occurs before output access; that limited path does not validate successful snapshot queries.
  *
- * \param SnapshotHandle Handle to the snapshot.
- * \param InformationClass The information class to query.
- * \param Buffer Pointer to a buffer that receives the queried information.
- * \param BufferLength Length of the buffer.
- * \return NTSTATUS Successful or errant status.
+ * \param SnapshotHandle Handle to the snapshot to query.
+ * \param InformationClass Type of information to retrieve.
+ * \param Buffer Receives the requested information.
+ * \param BufferLength Size of Buffer in bytes.
  */
 NTSYSAPI
 NTSTATUS
@@ -4893,6 +4904,18 @@ PssNtQuerySnapshot(
     );
 
 // rev
+/**
+ * Native PSS walk state: 16 bytes on x64, 8 bytes on x86; distinct from HPSSWALK.
+ * Zero-initialize before use. MappedBase owns a section view; Position is an
+ * entry index or byte offset according to the walk class. Release the view
+ * through PssNtFreeWalkMarker before discarding or changing the walk.
+ */
+typedef struct _PSSNT_WALK_MARKER
+{
+    PVOID MappedBase;
+    ULONG_PTR Position;
+} PSSNT_WALK_MARKER, *PPSSNT_WALK_MARKER;
+
 typedef struct _PSSNT_WALK_MARKER_INFO
 {
     ULONG Signature; // Win32: 0x4D575350 // 'PSSM'
@@ -4901,15 +4924,19 @@ typedef struct _PSSNT_WALK_MARKER_INFO
 
 // rev
 /**
- * The PssNtWalkSnapshot routine walks a process snapshot, retrieving information about threads, modules, or memory allocations.
+ * The PssNtWalkSnapshot routine walks native snapshot records using a caller-owned two-word marker, not a Win32
+ * HPSSWALK handle. Zero-initialize the marker and release its view with PssNtFreeWalkMarker. Position is an index
+ * for auxiliary pages and a byte offset for variable-length streams. NULL Buffer requests availability without
+ * advancing a record; the marker can still acquire a mapping, and STATUS_MORE_ENTRIES indicates an available record. Exact
+ * output sizes for classes 0/1/2/3 are 80/80/72/144 bytes on x64 and 48/52/48/112 bytes on x86 in the
+ * inspected build. Reuse a marker only with its original snapshot and class. Returned pointers can refer into
+ * the marker mapping.
  *
- * \param SnapshotHandle A handle to the process snapshot.
- * \param InformationClass The information class identifying the type of data to walk (PSS_WALK_INFORMATION_CLASS).
- * \param WalkMarkerHandle A handle to the walk marker tracking position within the snapshot.
- * \param Buffer A pointer to the buffer receiving the snapshot record.
- * \param BufferLength The size, in bytes, of the buffer pointed to by Buffer.
- * \return NTSTATUS Successful or errant status.
- * \sa https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psswalksnapshot
+ * \param SnapshotHandle Handle to the snapshot to walk.
+ * \param InformationClass Type of records to walk.
+ * \param WalkMarker Caller-owned walk state, initialized to zero before the first call.
+ * \param Buffer Receives a record, or NULL to check availability without advancing.
+ * \param BufferLength Size of Buffer in bytes.
  */
 NTSYSAPI
 NTSTATUS
@@ -4917,33 +4944,39 @@ NTAPI
 PssNtWalkSnapshot(
     _In_ HANDLE SnapshotHandle,
     _In_ ULONG InformationClass,
-    _In_ HANDLE WalkMarkerHandle,
-    _Out_writes_bytes_(BufferLength) PVOID Buffer,
+    _Inout_ PPSSNT_WALK_MARKER WalkMarker,
+    _Out_writes_bytes_opt_(BufferLength) PVOID Buffer,
     _In_ ULONG BufferLength
     );
 
 // rev
 /**
- * The PssNtFreeWalkMarker routine frees a walk marker created for walking a process snapshot.
+ * The PssNtFreeWalkMarker routine unmaps the view held by a native PSS walk marker and clears both pointer-sized
+ * fields. The caller-owned marker itself is not freed. A non-NULL pointer to the full record is required even when
+ * MappedBase is NULL.
+ * There is no meaningful return value: the empty path leaves the return register unspecified, and the Win32
+ * caller ignores it. The inspected implementation clears the record even if an attempted unmap fails. Never
+ * supply arbitrary addresses or a single HANDLE slot.
  *
- * \param WalkMarkerHandle A pointer to the walk marker handle to free.
- * \return NTSTATUS Successful or errant status.
- * \sa https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psswalkmarkerfree
+ * \param WalkMarker Caller-owned marker whose mapped view is released and fields are cleared.
  */
 NTSYSAPI
-NTSTATUS
+VOID
 NTAPI
 PssNtFreeWalkMarker(
-    _Inout_ PHANDLE WalkMarkerHandle
+    _Inout_ PPSSNT_WALK_MARKER WalkMarker
     );
 
 // rev
 /**
- * The PssNtValidateDescriptor routine validates a process snapshot descriptor.
+ * The PssNtValidateDescriptor routine checks the signature at the start of a native snapshot descriptor. NULL
+ * returns STATUS_INVALID_HANDLE. A readable descriptor with a wrong signature raises an exception; an unreadable
+ * pointer may fault.
+ * ExceptionAddress supplies the diagnostic exception address. This is not a safe arbitrary-handle probe. A
+ * matching signature alone does not validate the rest of a snapshot.
  *
- * \param SnapshotHandle A handle to the process snapshot.
- * \param ExceptionAddress An optional return address where an exception occurred.
- * \return NTSTATUS Successful or errant status.
+ * \param SnapshotHandle Handle to the snapshot descriptor to validate.
+ * \param ExceptionAddress Optional diagnostic exception address.
  */
 NTSYSAPI
 NTSTATUS

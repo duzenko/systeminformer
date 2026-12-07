@@ -105,6 +105,7 @@ typedef struct _HANDLE_PROPERTIES_CONTEXT
 {
     HWND ListViewHandle;
     HWND ParentWindow;
+    HFONT WindowFont;
     HANDLE ProcessId;
     PPH_LISTVIEW_CONTEXT ListViewClass;
     PPH_HANDLE_ITEM HandleItem;
@@ -120,6 +121,7 @@ typedef struct _HANDLE_PERMISSIONS_CONTEXT
     HANDLE ProcessId;
     PPH_LISTVIEW_CONTEXT ListViewClass;
     PPH_HANDLE_ITEM HandleItem;
+    HFONT WindowFont;
     PH_LAYOUT_MANAGER LayoutManager;
 } HANDLE_PERMISSIONS_CONTEXT, *PHANDLE_PERMISSIONS_CONTEXT;
 
@@ -233,19 +235,21 @@ static NTSTATUS PhpDuplicateHandleFromProcess(
 
     if (!NT_SUCCESS(status) && KsiLevel() >= KphLevelMax)
     {
-        if (NT_SUCCESS(status = PhOpenProcess(
-            &processHandle,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-            context->ProcessId
-            )))
+        PPH_PROCESS_ITEM processItem;
+
+        if (processItem = PhReferenceProcessItem(context->ProcessId))
         {
-            status = KphDuplicateObject(
-                processHandle,
-                context->HandleItem->Handle,
-                DesiredAccess,
-                Handle
-                );
-            NtClose(processHandle);
+            if (processItem->QueryHandle)
+            {
+                status = KphDuplicateObject(
+                    processItem->QueryHandle,
+                    context->HandleItem->Handle,
+                    DesiredAccess,
+                    Handle
+                    );
+            }
+
+            PhDereferenceObject(processItem);
         }
     }
 
@@ -721,6 +725,13 @@ VOID PhpUpdateHandleGeneral(
     )
 {
     HANDLE processHandle;
+    HANDLE queryHandle = NULL;
+    PPH_PROCESS_ITEM processItem;
+
+    if (processItem = PhReferenceProcessItem(Context->ProcessId))
+    {
+        queryHandle = processItem->QueryHandle;
+    }
 
     // Name, FullName
 
@@ -914,12 +925,9 @@ VOID PhpUpdateHandleGeneral(
     else if (PhEqualString2(Context->HandleItem->TypeName, L"ALPC Port", TRUE))
     {
         NTSTATUS status;
+        BOOLEAN kphQueried = FALSE;
 
-        if (KsiLevel() >= KphLevelMed && NT_SUCCESS(PhOpenProcess(
-                &processHandle,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                Context->ProcessId
-                )))
+        if (KsiLevel() >= KphLevelMed && (processHandle = queryHandle))
         {
             KPH_ALPC_BASIC_INFORMATION basicInfo;
             PKPH_ALPC_COMMUNICATION_NAMES_INFORMATION connectionNames;
@@ -1098,100 +1106,104 @@ VOID PhpUpdateHandleGeneral(
                     PhDereferenceObject(name);
                 }
 
-                if (connectionNames)
-                    PhFree(connectionNames);
+                kphQueried = TRUE;
+            }
 
+            // N.B. Always release the names; previously the fallback path reopened
+            // processHandle over this one and leaked both.
+            if (connectionNames)
+                PhFree(connectionNames);
+        }
+
+        // N.B. The non-KPH fallback also runs when KSI is not available.
+        if (!kphQueried)
+        {
+            HANDLE alpcPortHandle = NULL;
+
+            if (NT_SUCCESS(status = PhOpenProcess(
+                &processHandle,
+                PROCESS_DUP_HANDLE,
+                Context->ProcessId
+                )))
+            {
+                status = NtDuplicateObject(
+                    processHandle,
+                    Context->HandleItem->Handle,
+                    NtCurrentProcess(),
+                    &alpcPortHandle,
+                    READ_CONTROL,
+                    0,
+                    0
+                    );
                 NtClose(processHandle);
             }
-            else
-            {
-                HANDLE alpcPortHandle = NULL;
 
-                if (NT_SUCCESS(status = PhOpenProcess(
-                    &processHandle,
-                    PROCESS_DUP_HANDLE,
-                    Context->ProcessId
+            if (NT_SUCCESS(status) && alpcPortHandle)
+            {
+                ALPC_BASIC_INFORMATION alpcBasicInfo;
+
+                if (NT_SUCCESS(NtAlpcQueryInformation(
+                    alpcPortHandle,
+                    AlpcBasicInformation,
+                    &alpcBasicInfo,
+                    sizeof(ALPC_BASIC_INFORMATION),
+                    NULL
                     )))
                 {
-                    status = NtDuplicateObject(
-                        processHandle,
-                        Context->HandleItem->Handle,
-                        NtCurrentProcess(),
-                        &alpcPortHandle,
-                        READ_CONTROL,
-                        0,
-                        0
+                    PH_FORMAT format[5];
+                    PPH_STRING alpcFlagsString;
+                    WCHAR string[PH_INT64_STR_LEN_1];
+
+                    alpcFlagsString = PhGetAccessString(
+                        alpcBasicInfo.Flags,
+                        (PPH_ACCESS_ENTRY)AlpcFlags,
+                        RTL_NUMBER_OF(AlpcFlags)
                         );
-                    NtClose(processHandle);
+
+                    PhInitFormatS(&format[0], L"0x");
+                    PhInitFormatX(&format[1], alpcBasicInfo.Flags);
+                    PhInitFormatS(&format[2], L" (");
+                    PhInitFormatSR(&format[3], alpcFlagsString->sr);
+                    PhInitFormatS(&format[4], L")");
+
+                    PhMoveReference(&alpcFlagsString, PhFormat(format, RTL_NUMBER_OF(format), 40));
+
+                    PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_FLAGS, 1, PhGetString(alpcFlagsString));
+
+                    PhDereferenceObject(alpcFlagsString);
+
+                    PhPrintUInt32(string, alpcBasicInfo.SequenceNo);
+                    PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_SEQUENCENUMBER, 1, string);
+
+                    PhPrintPointer(string, alpcBasicInfo.PortContext);
+                    PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_PORTCONTEXT, 1, string);
                 }
 
-                if (NT_SUCCESS(status) && alpcPortHandle)
+                if (WindowsVersion >= WINDOWS_10_19H2)
                 {
-                    ALPC_BASIC_INFORMATION alpcBasicInfo;
+                    ALPC_SERVER_SESSION_INFORMATION serverInfo;
 
                     if (NT_SUCCESS(NtAlpcQueryInformation(
                         alpcPortHandle,
-                        AlpcBasicInformation,
-                        &alpcBasicInfo,
-                        sizeof(ALPC_BASIC_INFORMATION),
+                        AlpcServerSessionInformation,
+                        &serverInfo,
+                        sizeof(ALPC_SERVER_SESSION_INFORMATION),
                         NULL
                         )))
                     {
-                        PH_FORMAT format[5];
-                        PPH_STRING alpcFlagsString;
-                        WCHAR string[PH_INT64_STR_LEN_1];
+                        CLIENT_ID clientId;
+                        PPH_STRING name;
 
-                        alpcFlagsString = PhGetAccessString(
-                            alpcBasicInfo.Flags,
-                            (PPH_ACCESS_ENTRY)AlpcFlags,
-                            RTL_NUMBER_OF(AlpcFlags)
-                            );
+                        clientId.UniqueProcess = UlongToHandle(serverInfo.ProcessId);
+                        clientId.UniqueThread = NULL;
 
-                        PhInitFormatS(&format[0], L"0x");
-                        PhInitFormatX(&format[1], alpcBasicInfo.Flags);
-                        PhInitFormatS(&format[2], L" (");
-                        PhInitFormatSR(&format[3], alpcFlagsString->sr);
-                        PhInitFormatS(&format[4], L")");
-
-                        PhMoveReference(&alpcFlagsString, PhFormat(format, RTL_NUMBER_OF(format), 40));
-
-                        PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_FLAGS, 1, PhGetString(alpcFlagsString));
-
-                        PhDereferenceObject(alpcFlagsString);
-
-                        PhPrintUInt32(string, basicInfo.SequenceNo);
-                        PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_SEQUENCENUMBER, 1, string);
-
-                        PhPrintPointer(string, basicInfo.PortContext);
-                        PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_PORTCONTEXT, 1, string);
+                        name = PhGetClientIdName(&clientId);
+                        PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_ALPCOWNER, 1, name->Buffer);
+                        PhDereferenceObject(name);
                     }
-
-                    if (WindowsVersion >= WINDOWS_10_19H2)
-                    {
-                        ALPC_SERVER_SESSION_INFORMATION serverInfo;
-
-                        if (NT_SUCCESS(NtAlpcQueryInformation(
-                            alpcPortHandle,
-                            AlpcServerSessionInformation,
-                            &serverInfo,
-                            sizeof(ALPC_SERVER_SESSION_INFORMATION),
-                            NULL
-                            )))
-                        {
-                            CLIENT_ID clientId;
-                            PPH_STRING name;
-
-                            clientId.UniqueProcess = UlongToHandle(serverInfo.ProcessId);
-                            clientId.UniqueThread = NULL;
-
-                            name = PhGetClientIdName(&clientId);
-                            PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_ALPCOWNER, 1, name->Buffer);
-                            PhDereferenceObject(name);
-                        }
-                    }
-
-                    NtClose(alpcPortHandle);
                 }
+
+                NtClose(alpcPortHandle);
             }
         }
     }
@@ -1203,11 +1215,7 @@ VOID PhpUpdateHandleGeneral(
     {
         NTSTATUS status;
 
-        if (KsiLevel() >= KphLevelMed && NT_SUCCESS(PhOpenProcess(
-                &processHandle,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                Context->ProcessId
-                )))
+        if (KsiLevel() >= KphLevelMed && (processHandle = queryHandle))
         {
             BOOLEAN isFileOrDirectory = FALSE;
             BOOLEAN isConsoleHandle = FALSE;
@@ -1421,8 +1429,6 @@ VOID PhpUpdateHandleGeneral(
 
                 NtClose(fileObjectDriver);
             }
-
-            NtClose(processHandle);
         }
         else
         {
@@ -1700,11 +1706,7 @@ VOID PhpUpdateHandleGeneral(
         SECTION_BASIC_INFORMATION basicInfo = { NULL };
         PPH_STRING fileName = NULL;
 
-        if (KsiLevel() >= KphLevelMed && NT_SUCCESS(PhOpenProcess(
-                &processHandle,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                Context->ProcessId
-                )))
+        if (KsiLevel() >= KphLevelMed && (processHandle = queryHandle))
         {
             ULONG bufferSize;
             ULONG returnLength;
@@ -1754,7 +1756,6 @@ VOID PhpUpdateHandleGeneral(
             }
 
             PhFree(buffer);
-            NtClose(processHandle);
         }
         else
         {
@@ -1830,6 +1831,8 @@ VOID PhpUpdateHandleGeneral(
             PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_SECTIONTYPE, 1, sectionType);
             PhSetHandleListViewItem(Context, PH_HANDLE_GENERAL_INDEX_SECTIONSIZE, 1, PhGetStringOrDefault(sectionSize, L"Unknown"));
         }
+
+        PhClearReference(&fileName);
     }
     else if (PhEqualString2(Context->HandleItem->TypeName, L"Mutant", TRUE))
     {
@@ -1889,11 +1892,7 @@ VOID PhpUpdateHandleGeneral(
         KERNEL_USER_TIMES times;
         BOOLEAN haveTimes = FALSE;
 
-        if (KsiLevel() >= KphLevelMed && NT_SUCCESS(PhOpenProcess(
-            &processHandle,
-            PROCESS_QUERY_LIMITED_INFORMATION,
-            Context->ProcessId
-            )))
+        if (KsiLevel() >= KphLevelMed && (processHandle = queryHandle))
         {
             ULONG bufferSize;
             ULONG returnLength;
@@ -1954,8 +1953,6 @@ VOID PhpUpdateHandleGeneral(
                 fileName = PhCreateStringFromUnicodeString(buffer);
                 PhMoveReference(&fileName, PhGetFileName(fileName));
             }
-
-            NtClose(processHandle);
         }
         else
         {
@@ -2038,11 +2035,7 @@ VOID PhpUpdateHandleGeneral(
         KERNEL_USER_TIMES times;
         NTSTATUS exitStatus = STATUS_PENDING;
 
-        if (KsiLevel() >= KphLevelMed && NT_SUCCESS(PhOpenProcess(
-                &processHandle,
-                PROCESS_QUERY_LIMITED_INFORMATION,
-                Context->ProcessId
-                )))
+        if (KsiLevel() >= KphLevelMed && (processHandle = queryHandle))
         {
             PPH_STRING threadName;
             ULONG threadIsTerminated;
@@ -2089,8 +2082,6 @@ VOID PhpUpdateHandleGeneral(
                 sizeof(times),
                 NULL
                 );
-
-            NtClose(processHandle);
         }
         else
         {
@@ -2180,6 +2171,11 @@ VOID PhpUpdateHandleGeneral(
             PhDereferenceObject(linkTarget);
         }
     }
+
+    if (processItem)
+    {
+        PhDereferenceObject(processItem);
+    }
 }
 
 /**
@@ -2224,8 +2220,11 @@ INT_PTR CALLBACK PhpHandleGeneralDlgProc(
 
             PhSetApplicationWindowIcon(context->ParentWindow);
 
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(hwndDlg));
+
             PhSetListViewStyle(context->ListViewHandle, FALSE, TRUE);
             PhSetControlTheme(context->ListViewHandle, L"explorer");
+            SetWindowFont(context->ListViewHandle, context->WindowFont, FALSE);
             PhAddListViewColumn(context->ListViewHandle, 0, 0, 0, LVCFMT_LEFT, 120, L"Name");
             PhAddListViewColumn(context->ListViewHandle, 1, 1, 1, LVCFMT_LEFT, 250, L"Value");
             PhSetExtendedListView(context->ListViewHandle);
@@ -2264,6 +2263,12 @@ INT_PTR CALLBACK PhpHandleGeneralDlgProc(
 
             PhListView_Destroy(context->ListViewClass);
 
+            if (context->WindowFont)
+            {
+                DeleteFont(context->WindowFont);
+                context->WindowFont = NULL;
+            }
+
             PhRemoveDialogContext(hwndDlg);
         }
         break;
@@ -2276,6 +2281,11 @@ INT_PTR CALLBACK PhpHandleGeneralDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewHandle, windowFont, TRUE);
+
             PhLayoutManagerUpdate(&context->LayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&context->LayoutManager);
         }
@@ -3172,6 +3182,10 @@ INT_PTR CALLBACK PhpHandlePermissionsDlgProc(
             //PhAddListViewColumn(context->ListViewHandle, 3, 3, 3, LVCFMT_LEFT, 80, L"Inherited from");
             PhSetExtendedListView(context->ListViewHandle);
 
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(hwndDlg));
+            SetWindowFont(context->ListViewHandle, context->WindowFont, FALSE);
+            SetWindowFont(context->ListViewHeader, context->WindowFont, FALSE);
+
             PhInitializeLayoutManager(&context->LayoutManager, hwndDlg);
             PhAddLayoutItem(&context->LayoutManager, context->ListViewHeader, NULL, PH_ANCHOR_LEFT | PH_ANCHOR_TOP | PH_ANCHOR_RIGHT);
             PhAddLayoutItem(&context->LayoutManager, context->ListViewHandle, NULL, PH_ANCHOR_ALL);
@@ -3218,6 +3232,14 @@ INT_PTR CALLBACK PhpHandlePermissionsDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+            {
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewHandle, windowFont, TRUE);
+                SetWindowFont(context->ListViewHeader, context->WindowFont, TRUE);
+            }
+
             PhLayoutManagerUpdate(&context->LayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&context->LayoutManager);
         }
@@ -3365,6 +3387,10 @@ INT_PTR CALLBACK PhpHandleAuditingDlgProc(
             //PhAddListViewColumn(context->ListViewHandle, 4, 4, 4, LVCFMT_LEFT, 80, L"Source");
             PhSetExtendedListView(context->ListViewHandle);
 
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(hwndDlg));
+            SetWindowFont(context->ListViewHandle, context->WindowFont, FALSE);
+            SetWindowFont(context->ListViewHeader, context->WindowFont, FALSE);
+
             PhInitializeLayoutManager(&context->LayoutManager, hwndDlg);
             PhAddLayoutItem(&context->LayoutManager, context->ListViewHeader, NULL, PH_ANCHOR_LEFT | PH_ANCHOR_TOP | PH_ANCHOR_RIGHT);
             PhAddLayoutItem(&context->LayoutManager, context->ListViewHandle, NULL, PH_ANCHOR_ALL);
@@ -3379,6 +3405,14 @@ INT_PTR CALLBACK PhpHandleAuditingDlgProc(
             EnableWindow(GetDlgItem(hwndDlg, IDC_ADVANCED), FALSE);
 
             PhUpdateHandleAuditingSecurity(context);
+
+            // Apply the same window theme initialization as the other handle
+            // properties pages. Without this, the auditing page keeps the
+            // default light dialog/control theme when dark mode is enabled.
+            if (PhEnableThemeSupport) // TODO: Required for compat (dmex)
+                PhInitializeWindowTheme(context->ParentWindow, PhEnableThemeSupport);
+            else
+                PhInitializeWindowTheme(hwndDlg, FALSE);
         }
         break;
     case WM_DESTROY:
@@ -3396,6 +3430,14 @@ INT_PTR CALLBACK PhpHandleAuditingDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+            {
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewHandle, windowFont, TRUE);
+                SetWindowFont(context->ListViewHeader, context->WindowFont, TRUE);
+            }
+
             PhLayoutManagerUpdate(&context->LayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&context->LayoutManager);
         }

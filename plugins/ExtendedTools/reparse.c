@@ -12,22 +12,27 @@
 #include "exttools.h"
 #include <hndlinfo.h>
 #include <sddl.h>
+#include <ntstrsafe.h>
 
-typedef BOOLEAN (NTAPI* PPH_ENUM_SD_ENTRY)(
+typedef _Function_class_(PH_ENUM_SD_ENTRY)
+BOOLEAN NTAPI PH_ENUM_SD_ENTRY(
     _In_ PSD_ENUM_SDS_ENTRY SDEntry,
     _In_ HANDLE RootDirectory,
     _In_opt_ PVOID Context
     );
+typedef PH_ENUM_SD_ENTRY* PPH_ENUM_SD_ENTRY;
 
 typedef struct _REPARSE_WINDOW_CONTEXT
 {
     HWND WindowHandle;
     HWND ParentWindowHandle;
     HWND ListViewHandle;
+    HFONT WindowFont;
     ULONG MenuItemIndex;
     PH_LAYOUT_MANAGER LayoutManager;
     ULONG Count;
     PPH_LIST Items;
+    PH_RUNDOWN_PROTECT WorkerRundown;
 } REPARSE_WINDOW_CONTEXT, *PREPARSE_WINDOW_CONTEXT;
 
 typedef struct _REPARSE_LISTVIEW_ENTRY
@@ -92,6 +97,7 @@ PREPARSE_WINDOW_CONTEXT EtReparseCreateDialogContext(
 
     context = PhCreateObject(sizeof(REPARSE_WINDOW_CONTEXT), EtReparseItemType);
     memset(context, 0, sizeof(REPARSE_WINDOW_CONTEXT));
+    PhInitializeRundownProtection(&context->WorkerRundown);
 
     return context;
 }
@@ -616,7 +622,7 @@ NTSTATUS NTAPI EtEnumVolumeObjectIdCallback(
             result->FileReference = entry->FileReference.QuadPart;
             result->RootDirectory = rootFileName;
             PhSetReference(&result->BestObjectName, bestObjectName);
-            memcpy_s(result->ObjectId, sizeof(entry->ObjectId), entry->ObjectId, sizeof(entry->ObjectId));
+            RtlCopyMemory_s(result->ObjectId, sizeof(entry->ObjectId), entry->ObjectId, sizeof(entry->ObjectId));
 
             PhAddItemList(Context->Items, result);
         }
@@ -898,14 +904,14 @@ NTSTATUS EtEnumerateVolumeDirectoryObjects(
         NtClose(directoryHandle);
     }
 
-    if (Context->WindowHandle)
-    {
-        if (NT_SUCCESS(status))
-            PostMessage(Context->WindowHandle, ET_REPARSE_UPDATE_MSG, 0, 0);
-        else
-            PostMessage(Context->WindowHandle, ET_REPARSE_UPDATE_ERROR, 0, status);
-    }
+    // The window handle is only cleared after the rundown wait in WM_DESTROY,
+    // so it is stable for as long as this worker holds the rundown protection.
+    if (NT_SUCCESS(status))
+        PostMessage(Context->WindowHandle, ET_REPARSE_UPDATE_MSG, 0, 0);
+    else
+        PostMessage(Context->WindowHandle, ET_REPARSE_UPDATE_ERROR, 0, status);
 
+    PhReleaseRundownProtection(&Context->WorkerRundown);
     PhDereferenceObject(Context);
 
     return status;
@@ -959,6 +965,7 @@ VOID EtFreeReparseListViewEntries(
 typedef struct _REPARSE_SECURITYID_CONTEXT
 {
     HWND ListViewHandle;
+    HFONT WindowFont;
     PPH_LIST FileList;
     PH_LAYOUT_MANAGER LayoutManager;
 } REPARSE_SECURITYID_CONTEXT, *PREPARSE_SECURITYID_CONTEXT;
@@ -1009,6 +1016,10 @@ INT_PTR CALLBACK EtFindSecurityIdsDlgProc(
             PhSetExtendedListView(context->ListViewHandle);
             PhSetListViewStyle(context->ListViewHandle, TRUE, TRUE);
             PhSetControlTheme(context->ListViewHandle, L"explorer");
+
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(WindowHandle));
+            SetWindowFont(context->ListViewHandle, context->WindowFont, FALSE);
+
             PhAddListViewColumn(context->ListViewHandle, 0, 0, 0, LVCFMT_LEFT, 40, L"#");
             PhAddListViewColumn(context->ListViewHandle, 1, 1, 1, LVCFMT_LEFT, 250, L"Filename");
 
@@ -1040,7 +1051,18 @@ INT_PTR CALLBACK EtFindSecurityIdsDlgProc(
 
             PhDeleteLayoutManager(&context->LayoutManager);
 
+            if (context->WindowFont)
+                DeleteFont(context->WindowFont);
+
             PhFree(context);
+        }
+        break;
+    case WM_DPICHANGED:
+        {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewHandle, windowFont, TRUE);
         }
         break;
     case WM_SIZE:
@@ -1183,6 +1205,10 @@ INT_PTR CALLBACK EtReparseDlgProc(
             PhSetExtendedListView(context->ListViewHandle);
             PhSetListViewStyle(context->ListViewHandle, TRUE, TRUE);
             PhSetControlTheme(context->ListViewHandle, L"explorer");
+
+            context->WindowFont = PhCreateTreeWindowFont(PhGetWindowDpi(WindowHandle));
+            SetWindowFont(context->ListViewHandle, context->WindowFont, FALSE);
+
             PhAddListViewColumn(context->ListViewHandle, 0, 0, 0, LVCFMT_LEFT, 40, L"#");
 
             switch (context->MenuItemIndex)
@@ -1214,6 +1240,7 @@ INT_PTR CALLBACK EtReparseDlgProc(
 
             EnableWindow(GetDlgItem(WindowHandle, IDRETRY), FALSE);
 
+            PhAcquireRundownProtection(&context->WorkerRundown);
             PhReferenceObject(context);
             PhCreateThread2(EtEnumerateVolumeDirectoryObjects, context);
         }
@@ -1225,12 +1252,19 @@ INT_PTR CALLBACK EtReparseDlgProc(
         break;
     case WM_DPICHANGED:
         {
+            HFONT windowFont;
+
+            if (windowFont = PhCreateTreeWindowFont(LOWORD(wParam)))
+                PhSwapReferenceFont(&context->WindowFont, context->ListViewHandle, windowFont, TRUE);
+
             PhLayoutManagerUpdate(&context->LayoutManager, LOWORD(wParam));
             PhLayoutManagerLayout(&context->LayoutManager);
         }
         break;
     case WM_DESTROY:
         {
+            // Wait for the workers (they only post) before clearing the handle they read.
+            PhWaitForRundownProtection(&context->WorkerRundown);
             context->WindowHandle = NULL;
 
             PhRemoveWindowContext(WindowHandle, PH_WINDOW_CONTEXT_DEFAULT);
@@ -1251,6 +1285,9 @@ INT_PTR CALLBACK EtReparseDlgProc(
             }
 
             PhDeleteLayoutManager(&context->LayoutManager);
+
+            if (context->WindowFont)
+                DeleteFont(context->WindowFont);
 
             PhDereferenceObject(context);
         }
@@ -1367,6 +1404,7 @@ INT_PTR CALLBACK EtReparseDlgProc(
 
                     EnableWindow(GetDlgItem(WindowHandle, IDRETRY), FALSE);
 
+                    PhAcquireRundownProtection(&context->WorkerRundown);
                     PhReferenceObject(context);
                     PhCreateThread2(EtEnumerateVolumeDirectoryObjects, context);
                 }
@@ -1385,7 +1423,7 @@ INT_PTR CALLBACK EtReparseDlgProc(
                     NMLVEMPTYMARKUP* listview = (NMLVEMPTYMARKUP*)lParam;
 
                     listview->dwFlags = EMF_CENTERED;
-                    wcsncpy_s(listview->szMarkup, RTL_NUMBER_OF(listview->szMarkup), L"Querying objects...", _TRUNCATE);
+                    RtlStringCchCopy(listview->szMarkup, RTL_NUMBER_OF(listview->szMarkup), L"Querying objects...");
 
                     SetWindowLongPtr(WindowHandle, DWLP_MSGRESULT, TRUE);
                     return TRUE;
