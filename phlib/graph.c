@@ -16,6 +16,135 @@
 #include <graphstyle.h>
 #include <guisup.h>
 
+static BOOLEAN PhpGraphTextHasColorMarkers(
+    _In_ PCPH_STRINGREF Text
+    )
+{
+    for (SIZE_T i = 0; i < Text->Length / sizeof(WCHAR); i++)
+    {
+        if (Text->Buffer[i] >= PH_GRAPH_TEXT_LINECOLOR1 && Text->Buffer[i] <= PH_GRAPH_TEXT_DIMCOLOR)
+            return TRUE;
+    }
+
+    return FALSE;
+}
+
+// Line colors used for text are mixed half with the text color so they stay readable.
+static COLORREF PhpGraphTextLineColor(
+    _In_ COLORREF LineColor,
+    _In_ COLORREF TextColor
+    )
+{
+    return RGB(
+        (GetRValue(LineColor) + GetRValue(TextColor)) / 2,
+        (GetGValue(LineColor) + GetGValue(TextColor)) / 2,
+        (GetBValue(LineColor) + GetBValue(TextColor)) / 2
+        );
+}
+
+// Measures text with color markers, and draws it when DrawInfo is given. Lines are left aligned.
+static VOID PhpGraphColoredText(
+    _In_ HDC hdc,
+    _In_ PCPH_STRINGREF Text,
+    _In_ LONG Left,
+    _In_ LONG Top,
+    _In_opt_ PPH_GRAPH_DRAW_INFO DrawInfo,
+    _Out_opt_ PSIZE Size
+    )
+{
+    PCWSTR text = Text->Buffer;
+    SIZE_T length = Text->Length / sizeof(WCHAR);
+    TEXTMETRIC textMetric;
+    SIZE fieldSize;
+    SIZE firstColumnSize;
+    BOOLEAN firstColumn = TRUE; // no tab yet on this line
+    LONG fieldStart = -1; // after a tab: where the field for the next text starts
+    UINT oldAlign = 0;
+    LONG x = 0;
+    LONG y = 0;
+    LONG width = 0;
+    SIZE_T start = 0;
+
+    GetTextMetrics(hdc, &textMetric);
+    GetTextExtentPoint32(hdc, L" 100", 4, &fieldSize); // a tab reserves room for " 100"
+    GetTextExtentPoint32(hdc, L"100%", 4, &firstColumnSize); // text before the first tab is padded to "100%"
+
+    if (DrawInfo)
+    {
+        oldAlign = SetTextAlign(hdc, TA_LEFT | TA_TOP | TA_NOUPDATECP);
+        SetTextColor(hdc, DrawInfo->TextColor);
+    }
+
+    for (SIZE_T i = 0; i <= length; i++)
+    {
+        WCHAR c = i < length ? text[i] : L'\n';
+
+        if (c != L'\n' && c != L'\r' && c != L'\t' && (c < PH_GRAPH_TEXT_LINECOLOR1 || c > PH_GRAPH_TEXT_DIMCOLOR))
+            continue;
+
+        if (i > start)
+        {
+            SIZE extent;
+
+            GetTextExtentPoint32(hdc, &text[start], (INT)(i - start), &extent);
+
+            // Text after a tab is right-aligned in the reserved field.
+            if (fieldStart >= 0 && extent.cx < fieldSize.cx)
+                x = fieldStart + fieldSize.cx - extent.cx;
+
+            fieldStart = -1;
+
+            if (DrawInfo)
+                ExtTextOut(hdc, Left + x, Top + y, 0, NULL, &text[start], (UINT)(i - start), NULL);
+
+            x += extent.cx;
+        }
+
+        start = i + 1;
+
+        switch (c)
+        {
+        case L'\n':
+            width = max(width, x);
+            x = 0;
+            y += textMetric.tmHeight;
+            fieldStart = -1;
+            firstColumn = TRUE;
+            break;
+        case L'\t':
+            if (firstColumn)
+            {
+                x = max(x, firstColumnSize.cx);
+                firstColumn = FALSE;
+            }
+
+            fieldStart = x;
+            break;
+        case PH_GRAPH_TEXT_LINECOLOR1:
+            if (DrawInfo) SetTextColor(hdc, PhpGraphTextLineColor(DrawInfo->LineColor1, DrawInfo->TextColor));
+            break;
+        case PH_GRAPH_TEXT_LINECOLOR2:
+            if (DrawInfo) SetTextColor(hdc, PhpGraphTextLineColor(DrawInfo->LineColor2, DrawInfo->TextColor));
+            break;
+        case PH_GRAPH_TEXT_DEFAULTCOLOR:
+            if (DrawInfo) SetTextColor(hdc, DrawInfo->TextColor);
+            break;
+        case PH_GRAPH_TEXT_DIMCOLOR:
+            if (DrawInfo) SetTextColor(hdc, PhpGraphTextLineColor(DrawInfo->TextBoxColor, DrawInfo->TextColor));
+            break;
+        }
+    }
+
+    if (DrawInfo)
+        SetTextAlign(hdc, oldAlign);
+
+    if (Size)
+    {
+        Size->cx = width;
+        Size->cy = y;
+    }
+}
+
 #define COLORREF_TO_BITS(Color) (_byteswap_ulong(Color) >> 8)
 
 #define PH_GRAPH_TEXT_MASK_SCALE 4
@@ -1069,7 +1198,11 @@ static VOID PhpDrawGraphText(
 
         // Draw the text.
         SetTextColor(hdc, DrawInfo->TextColor);
-        DrawText(hdc, DrawInfo->Text.Buffer, (ULONG)DrawInfo->Text.Length / sizeof(WCHAR), &DrawInfo->TextRect, DT_NOCLIP);
+
+        if (PhpGraphTextHasColorMarkers(&DrawInfo->Text))
+            PhpGraphColoredText(hdc, &DrawInfo->Text, DrawInfo->TextRect.left, DrawInfo->TextRect.top, DrawInfo, NULL);
+        else
+            DrawText(hdc, DrawInfo->Text.Buffer, (ULONG)DrawInfo->Text.Length / sizeof(WCHAR), &DrawInfo->TextRect, DT_NOCLIP);
 
         if (oldFont)
             SelectFont(hdc, oldFont);
@@ -1108,13 +1241,21 @@ static VOID PhpDrawGraphText(
 
         // Draw the text.
         SetTextColor(hdc, DrawInfo->TextColor);
-        DrawText(
-            hdc,
-            DrawInfo->Text2.Buffer,
-            (ULONG)DrawInfo->Text2.Length / sizeof(WCHAR),
-            &DrawInfo->TextRect2,
-            DT_NOCLIP | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL
-            );
+
+        if (PhpGraphTextHasColorMarkers(&DrawInfo->Text2))
+        {
+            PhpGraphColoredText(hdc, &DrawInfo->Text2, DrawInfo->TextRect2.left, DrawInfo->TextRect2.top, DrawInfo, NULL);
+        }
+        else
+        {
+            DrawText(
+                hdc,
+                DrawInfo->Text2.Buffer,
+                (ULONG)DrawInfo->Text2.Length / sizeof(WCHAR),
+                &DrawInfo->TextRect2,
+                DT_NOCLIP | DT_NOPREFIX | DT_WORDBREAK | DT_EDITCONTROL
+                );
+        }
 
         if (oldFont)
             SelectFont(hdc, oldFont);
@@ -2372,7 +2513,11 @@ VOID PhSetGraphText(
         oldFont = SelectFont(hdc, DrawInfo->TextFont);
 
     DrawInfo->Text = *Text;
-    GetTextExtentPoint32(hdc, Text->Buffer, (ULONG)Text->Length / sizeof(WCHAR), &textSize);
+
+    if (PhpGraphTextHasColorMarkers(Text))
+        PhpGraphColoredText(hdc, Text, 0, 0, NULL, &textSize);
+    else
+        GetTextExtentPoint32(hdc, Text->Buffer, (ULONG)Text->Length / sizeof(WCHAR), &textSize);
 
     if (oldFont)
         SelectFont(hdc, oldFont);
@@ -2447,13 +2592,26 @@ VOID PhSetGraphText2(
 
     // Measure multi-line text
     DrawInfo->Text2 = *Text;
-    DrawText(
-        hdc,
-        Text->Buffer,
-        (LONG)(Text->Length / sizeof(WCHAR)),
-        &calcRect,
-        flags | DT_CALCRECT
-        );
+
+    if (PhpGraphTextHasColorMarkers(Text))
+    {
+        SIZE textSize;
+
+        // Colored text is drawn line by line without wrapping, so measure it the same way.
+        PhpGraphColoredText(hdc, Text, 0, 0, NULL, &textSize);
+        calcRect.right = textSize.cx;
+        calcRect.bottom = textSize.cy;
+    }
+    else
+    {
+        DrawText(
+            hdc,
+            Text->Buffer,
+            (LONG)(Text->Length / sizeof(WCHAR)),
+            &calcRect,
+            flags | DT_CALCRECT
+            );
+    }
 
     if (oldFont)
         SelectFont(hdc, oldFont);

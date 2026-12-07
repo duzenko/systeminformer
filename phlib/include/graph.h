@@ -39,6 +39,15 @@ extern PH_GRAPH_RENDER_OPTIONS PhGraphRenderOptions;
 #define PH_GRAPH_OVERLAY_LINE_2 0x20
 #define PH_GRAPH_LABEL_MAX_Y 0x1000
 
+// Graph text color markers: the text after a marker is drawn in the line 1 color, the line 2
+// color (each mixed half with the text color), or the normal text color again. Markers take no space.
+// In text with markers, a tab reserves room for " 100" and right-aligns the text after it there;
+// the text before a line's first tab is left-aligned and padded to the width of "100%".
+#define PH_GRAPH_TEXT_LINECOLOR1 L'\x01'
+#define PH_GRAPH_TEXT_LINECOLOR2 L'\x02'
+#define PH_GRAPH_TEXT_DEFAULTCOLOR L'\x03'
+#define PH_GRAPH_TEXT_DIMCOLOR L'\x04' // the text color mixed half with the text box color
+
 typedef struct _PH_GRAPH_DRAW_INFO *PPH_GRAPH_DRAW_INFO;
 
 typedef _Function_class_(PH_GRAPH_LABEL_Y_FUNCTION)
